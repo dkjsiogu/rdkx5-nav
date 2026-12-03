@@ -1,0 +1,8 @@
+# 占位尺寸, 全部要换成公司样机的实测值 (见 docs/设计文档.md "需要向公司确认")
+# 单位 m / rad。height = 离地高度。x 向前, y 向左, z 向上; pitch 正 = 低头。
+wheel_radius: 0.0625
+robot_radius: 0.18       # 外接圆半径; 同时改 rdk_bringup/config/nav2.yaml 的 robot_radius
+body_height: 0.25
+lidar:  {x: 0.0,  y: 0.0, height: 0.18, yaw: 0.0}
+camera: {x: 0.08, y: 0.0, height: 0.28, roll: 0.0, pitch: 0.349, yaw: 0.0}   # pitch 20 度
+imu:    {x: 0.0,  y: 0.0, height: 0.08, roll: 0.0, pitch: 0.0, yaw: 0.0}

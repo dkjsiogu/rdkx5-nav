@@ -1,0 +1,5 @@
+<library path="rdk_costmap_plugins">
+  <class type="rdk_costmap_plugins::LowObstacleLayer" base_class_type="nav2_costmap_2d::Layer">
+    <description>低矮/悬空障碍物记忆栅格 -> 代价地图致命格</description>
+  </class>
+</library>

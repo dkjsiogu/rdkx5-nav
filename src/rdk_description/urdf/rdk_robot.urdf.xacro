@@ -1,0 +1,84 @@
+<?xml version="1.0"?>
+<!--
+  占位模型。公司已有机器人模型时直接换掉这个包, 但要保持这些坐标系名字:
+    base_footprint (地面) -> base_link -> laser_frame / camera_link / imu_link
+  实机上 camera_link -> camera_depth_frame -> camera_depth_optical_frame 由 astra_camera 驱动发布,
+  仿真时 sim:=true 由本文件发布。
+  尺寸全部从 config/robot_dims.yaml 读, 单位 m / rad。高度一律是 "离地高度"。
+-->
+<robot name="rdk_robot" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:arg name="dims_file" default="$(find rdk_description)/config/robot_dims.yaml"/>
+  <xacro:arg name="sim" default="false"/>
+  <xacro:property name="d" value="${xacro.load_yaml('$(arg dims_file)')}"/>
+
+  <xacro:macro name="inertial" params="mass">
+    <inertial>
+      <mass value="${mass}"/>
+      <inertia ixx="0.01" iyy="0.01" izz="0.01" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </xacro:macro>
+
+  <link name="base_footprint"/>
+
+  <link name="base_link">
+    <visual>
+      <origin xyz="0 0 ${d['body_height'] / 2}"/>
+      <geometry><cylinder radius="${d['robot_radius']}" length="${d['body_height']}"/></geometry>
+      <material name="grey"><color rgba="0.4 0.4 0.45 1"/></material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 ${d['body_height'] / 2}"/>
+      <geometry><cylinder radius="${d['robot_radius']}" length="${d['body_height']}"/></geometry>
+    </collision>
+    <xacro:inertial mass="3.0"/>
+  </link>
+  <joint name="base_joint" type="fixed">
+    <parent link="base_footprint"/>
+    <child link="base_link"/>
+    <origin xyz="0 0 ${d['wheel_radius']}"/>
+  </joint>
+
+  <link name="laser_frame">
+    <visual><geometry><cylinder radius="0.035" length="0.03"/></geometry>
+      <material name="black"><color rgba="0.05 0.05 0.05 1"/></material></visual>
+  </link>
+  <joint name="laser_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="laser_frame"/>
+    <origin xyz="${d['lidar']['x']} ${d['lidar']['y']} ${d['lidar']['height'] - d['wheel_radius']}"
+            rpy="0 0 ${d['lidar']['yaw']}"/>
+  </joint>
+
+  <link name="camera_link">
+    <visual><geometry><box size="0.04 0.165 0.04"/></geometry>
+      <material name="blue"><color rgba="0.1 0.2 0.6 1"/></material></visual>
+  </link>
+  <joint name="camera_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="camera_link"/>
+    <origin xyz="${d['camera']['x']} ${d['camera']['y']} ${d['camera']['height'] - d['wheel_radius']}"
+            rpy="${d['camera']['roll']} ${d['camera']['pitch']} ${d['camera']['yaw']}"/>
+  </joint>
+
+  <link name="imu_link"/>
+  <joint name="imu_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="imu_link"/>
+    <origin xyz="${d['imu']['x']} ${d['imu']['y']} ${d['imu']['height'] - d['wheel_radius']}"
+            rpy="${d['imu']['roll']} ${d['imu']['pitch']} ${d['imu']['yaw']}"/>
+  </joint>
+
+  <xacro:if value="$(arg sim)">
+    <link name="camera_depth_frame"/>
+    <joint name="camera_depth_joint" type="fixed">
+      <parent link="camera_link"/>
+      <child link="camera_depth_frame"/>
+    </joint>
+    <link name="camera_depth_optical_frame"/>
+    <joint name="camera_depth_optical_joint" type="fixed">
+      <parent link="camera_depth_frame"/>
+      <child link="camera_depth_optical_frame"/>
+      <origin rpy="${-pi / 2} 0 ${-pi / 2}"/>
+    </joint>
+  </xacro:if>
+</robot>

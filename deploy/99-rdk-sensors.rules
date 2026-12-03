@@ -1,0 +1,13 @@
+# 固定设备名。装法: sudo cp 99-rdk-sensors.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+#
+# T-mini Plus: 官方 initenv.sh 认 CP210x (10c4:ea60) 或 STM32 虚拟串口 (0483:5740)。
+# IMU 很可能也是 CP210x / CH340 串口: 两个同型号芯片时只按 vid/pid 会认错,
+# 要改成按 USB 物理口 (KERNELS=="x-y.z", 用 `udevadm info -a -n /dev/ttyUSB0 | grep KERNELS` 查) 或芯片序列号。
+KERNEL=="ttyUSB*", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", MODE:="0660", GROUP:="dialout", SYMLINK+="rdk_lidar"
+KERNEL=="ttyACM*", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5740", MODE:="0660", GROUP:="dialout", SYMLINK+="rdk_lidar"
+# IMU: 拿到型号后填 (示例按物理口)
+# KERNEL=="ttyUSB*", KERNELS=="1-1.2", MODE:="0660", GROUP:="dialout", SYMLINK+="rdk_imu"
+
+# Orbbec Astra Pro: 深度 2bc5:0403, 彩色 (UVC) 2bc5:0501。摘自 orbbec/ros2_astra_camera
+SUBSYSTEM=="usb", ATTR{idVendor}=="2bc5", ATTR{idProduct}=="0403", MODE:="0666", GROUP:="video"
+SUBSYSTEM=="usb", ATTR{idVendor}=="2bc5", ATTR{idProduct}=="0501", MODE:="0666", GROUP:="video"
