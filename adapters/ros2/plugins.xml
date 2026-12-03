@@ -1,0 +1,5 @@
+<library path="rdk_low_obstacle_layer">
+  <class type="rdk_ros2_bridge::LowObstacleLayer" base_class_type="nav2_costmap_2d::Layer">
+    <description>雷达看不见的障碍 (低矮、悬空) 记忆栅格 -> 代价地图致命格</description>
+  </class>
+</library>

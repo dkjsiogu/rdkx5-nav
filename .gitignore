@@ -1,8 +1,4 @@
 build/
-install/
-log/
-build_deps/
-.deps/
 third_party/
-results/
 __pycache__/
+*.rdklog

@@ -1,23 +1,12 @@
-# 不在 apt 里的依赖, 固定到本机编译验证过的版本 (2026-12-03 拉取)
-# 用法: tools/fetch_third_party.sh  (或 vcs import third_party < third_party.repos)
+# 厂商 SDK, 固定版本。tools/fetch_third_party.sh 拉到 third_party/
 repositories:
+  # T-mini Plus: 官方 SDK, 直接编进驱动层
   YDLidar-SDK:
     type: git
     url: https://github.com/YDLIDAR/YDLidar-SDK.git
     version: e008f32ed7477c6351b49e2215f8fc5a797b8959
-  ydlidar_ros2_driver:
-    type: git
-    url: https://github.com/YDLIDAR/ydlidar_ros2_driver.git
-    version: fea86b66ab0ecc67c20901eec7f6071528109b18
-  libuvc:
-    type: git
-    url: https://github.com/libuvc/libuvc.git
-    version: 7955bb1b28c95209d980d481ab02fd66a2234195
+  # Astra Pro: 只用里面带的奥比中光 OpenNI2 (include/openni2 和 openni2_redist), 不编它的 ROS 代码
   ros2_astra_camera:
     type: git
     url: https://github.com/orbbec/ros2_astra_camera.git
     version: f7e71d9ce806e788cb48d8580aac2c778fba4214
-  rf2o_laser_odometry:
-    type: git
-    url: https://github.com/MAPIRlab/rf2o_laser_odometry.git
-    version: b38c68e46387b98845ecbfeb6660292f967a00d3

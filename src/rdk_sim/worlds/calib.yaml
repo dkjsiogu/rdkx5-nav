@@ -1,5 +1,0 @@
-# 空场地, 给 tools/depth_noise_calib.py 对答案用: 仿真注入的相机低头偏差 0.6 度, sigma_z = 0.001 + 0.0025 z^2
-room: {x0: -1.0, x1: 6.0, y0: -2.5, y1: 2.5, height: 0.6}
-start: [0.0, 0.0, 0.0]
-goal: [1.0, 0.0, 0.0]
-boxes: []

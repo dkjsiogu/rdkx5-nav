@@ -1,0 +1,9 @@
+# 叠加在 nav2.yaml 上: 代价地图不吃框架给的低矮障碍 (对照实验用)
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      rdk_obstacle_layer: {enabled: false}
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      rdk_obstacle_layer: {enabled: false}
