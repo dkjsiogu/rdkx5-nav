@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 本机没装 ROS2: 用 Ubuntu 22.04 + Humble 容器 (和 RDK X5 同一发行版) 编译并验证 adapters/ros2。
 #   tools/ros2_test.sh image    # 构建镜像 (只要一次)
-#   tools/ros2_test.sh [builtin nav2 control localization backstop fault]
+#   tools/ros2_test.sh [check builtin nav2 control localization backstop fault]
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 image="${IMAGE:-rdk-ros2-nav:humble}"

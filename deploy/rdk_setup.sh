@@ -14,5 +14,5 @@ echo
 echo "接下来 (重新登录让用户组生效):"
 echo "  tools/fetch_third_party.sh"
 echo "  cmake -S . -B build/board -G Ninja && cmake --build build/board -j 4"
-echo "  build/board/apps/rdk_sensor_check -c config/robot.ini"
+echo "  build/board/apps/rdk_check -c config/robot.ini lidar      # 一个一个点亮: lidar imu depth chassis"
 echo "实机导航 (nav2 模块) 的编译和启动见 README.md"

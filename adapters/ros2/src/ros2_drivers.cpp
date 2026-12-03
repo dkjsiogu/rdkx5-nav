@@ -12,8 +12,10 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include <geometry_msgs/msg/twist.hpp>
@@ -32,30 +34,66 @@
 namespace rdk::ros2 {
 namespace {
 
+/// 一路订阅的状态。没数据时说清楚是哪一种: 没人发 / 类型不对 / 收到了但用不了
 class Topic {
  protected:
-  Topic() : bridge_(Bridge::shared()) {}
-  hal::Status state(const std::string& topic) const {
+  Topic(std::string topic, const char* type) : bridge_(Bridge::shared()), topic_(std::move(topic)), type_(type) {}
+  hal::Status state() const {
     if (!started_) return {hal::Health::Stopped, ""};
-    if (hal::steady_now() - last_.load() < 1.0) return {hal::Health::Ok, ""};
-    return {hal::Health::Starting, "等待话题 " + topic};
+    const double now = hal::steady_now();
+    if (now - last_.load() >= 1.0) return {hal::Health::Starting, why_silent(now)};
+    const double skew = skew_.load();
+    if (skew > -0.1 && skew < 1.0) return {hal::Health::Ok, ""};
+    char text[96];
+    std::snprintf(text, sizeof(text), "消息时间戳和系统时间差 %.1f s, 已按收到时刻处理", skew);
+    return {hal::Health::Ok, text};
+  }
+  /// 收到一帧可用的数据; 返回换到 rdk 时钟的时间戳
+  double accept(const builtin_interfaces::msg::Time& stamp) {
+    skew_ = bridge_->age(stamp);
+    last_ = hal::steady_now();
+    return bridge_->to_local(stamp);
+  }
+  void reject(const std::string& why) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    problem_ = why;
+    problem_time_ = hal::steady_now();
   }
   std::shared_ptr<Bridge> bridge_;
+  std::string topic_;
   std::atomic<bool> started_{false};
-  std::atomic<double> last_{-1e9};
+
+ private:
+  std::string why_silent(double now) const {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!problem_.empty() && now - problem_time_ < 2.0) return "收到了 " + topic_ + " 但用不了: " + problem_;
+    }
+    const auto publishers = bridge_->node->get_publishers_info_by_topic(topic_);
+    if (publishers.empty()) return "没有节点在发 " + topic_ + " (用 ros2 topic list 看实际话题名)";
+    for (const auto& p : publishers) {
+      if (p.topic_type() == type_) return topic_ + " 有发布者, 但没有数据过来";
+    }
+    return topic_ + " 的类型是 " + publishers.front().topic_type() + ", 要 " + type_;
+  }
+  const char* type_;
+  std::atomic<double> last_{-1e9}, skew_{0};
+  mutable std::mutex mutex_;
+  std::string problem_;
+  double problem_time_ = 0;
 };
 
 class Lidar : public hal::ILidar, private Topic {
  public:
-  explicit Lidar(std::string topic) : topic_(std::move(topic)) {}
+  explicit Lidar(std::string topic) : Topic(std::move(topic), "sensor_msgs/msg/LaserScan") {}
   ~Lidar() override { stop(); }
   std::string description() const override { return "ROS2 话题 " + topic_; }
-  hal::Status status() const override { return state(topic_); }
+  hal::Status status() const override { return state(); }
   bool start(hal::Sink<LaserScan> sink) override {
     sub_ = bridge_->node->create_subscription<sensor_msgs::msg::LaserScan>(
         topic_, rclcpp::SensorDataQoS(), [this, sink](sensor_msgs::msg::LaserScan::ConstSharedPtr m) {
           LaserScan s;
-          s.stamp = bridge_->to_local(m->header.stamp) + 0.5 * m->scan_time;
+          s.stamp = accept(m->header.stamp) + 0.5 * m->scan_time;
           s.angle_min = m->angle_min;
           s.angle_increment = m->angle_increment;
           s.range_min = m->range_min;
@@ -64,7 +102,6 @@ class Lidar : public hal::ILidar, private Topic {
           for (float& r : s.ranges) {
             if (!std::isfinite(r)) r = r > 0 ? static_cast<float>(s.range_max * 2) : 0.f;  // inf = 超量程
           }
-          last_ = hal::steady_now();
           sink(std::move(s));
         });
     started_ = true;
@@ -76,16 +113,16 @@ class Lidar : public hal::ILidar, private Topic {
   }
 
  private:
-  std::string topic_;
   rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr sub_;
 };
 
 class Depth : public hal::IDepthCamera, private Topic {
  public:
-  Depth(std::string topic, std::string info) : topic_(std::move(topic)), info_topic_(std::move(info)) {}
+  Depth(std::string topic, std::string info)
+      : Topic(std::move(topic), "sensor_msgs/msg/Image"), info_topic_(std::move(info)) {}
   ~Depth() override { stop(); }
   std::string description() const override { return "ROS2 话题 " + topic_; }
-  hal::Status status() const override { return state(topic_); }
+  hal::Status status() const override { return state(); }
   bool start(hal::Sink<DepthImage> sink) override {
     info_sub_ = bridge_->node->create_subscription<sensor_msgs::msg::CameraInfo>(
         info_topic_, rclcpp::SensorDataQoS(), [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr m) { info_ = m; });
@@ -95,14 +132,14 @@ class Depth : public hal::IDepthCamera, private Topic {
           const bool mm = m->encoding == enc::TYPE_16UC1 || m->encoding == enc::MONO16;
           const bool metres = m->encoding == enc::TYPE_32FC1;
           const std::size_t pixel = mm ? 2 : 4;
-          if (!info_ || (!mm && !metres) || m->step < m->width * pixel ||
-              m->data.size() < static_cast<std::size_t>(m->step) * m->height || info_->k[0] <= 0) {
-            RCLCPP_WARN_THROTTLE(bridge_->node->get_logger(), *bridge_->node->get_clock(), 2000,
-                                 "深度图缺内参或编码不支持: %s", m->encoding.c_str());
-            return;
+          if (!mm && !metres) return reject("编码是 " + m->encoding + ", 深度图要 16UC1 或 32FC1");
+          if (!info_) return reject("没收到相机内参 " + info_topic_);
+          if (info_->k[0] <= 0) return reject("相机内参是空的 " + info_topic_);
+          if (m->step < m->width * pixel || m->data.size() < static_cast<std::size_t>(m->step) * m->height) {
+            return reject("数据长度和宽高对不上");
           }
           DepthImage d;
-          d.stamp = bridge_->to_local(m->header.stamp);
+          d.stamp = accept(m->header.stamp);
           const double sx = info_->width ? static_cast<double>(m->width) / info_->width : 1.0;
           const double sy = info_->height ? static_cast<double>(m->height) / info_->height : 1.0;
           d.camera = {static_cast<int>(m->width), static_cast<int>(m->height), info_->k[0] * sx, info_->k[4] * sy,
@@ -123,7 +160,6 @@ class Depth : public hal::IDepthCamera, private Topic {
               }
             }
           }
-          last_ = hal::steady_now();
           sink(std::move(d));
         });
     started_ = true;
@@ -136,7 +172,7 @@ class Depth : public hal::IDepthCamera, private Topic {
   }
 
  private:
-  std::string topic_, info_topic_;
+  std::string info_topic_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr info_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr info_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr sub_;
@@ -144,18 +180,17 @@ class Depth : public hal::IDepthCamera, private Topic {
 
 class Imu : public hal::IImu, private Topic {
  public:
-  explicit Imu(std::string topic) : topic_(std::move(topic)) {}
+  explicit Imu(std::string topic) : Topic(std::move(topic), "sensor_msgs/msg/Imu") {}
   ~Imu() override { stop(); }
   std::string description() const override { return "ROS2 话题 " + topic_; }
-  hal::Status status() const override { return state(topic_); }
+  hal::Status status() const override { return state(); }
   bool start(hal::Sink<ImuSample> sink) override {
     sub_ = bridge_->node->create_subscription<sensor_msgs::msg::Imu>(
         topic_, rclcpp::SensorDataQoS().keep_last(50), [this, sink](sensor_msgs::msg::Imu::ConstSharedPtr m) {
           ImuSample s;
-          s.stamp = bridge_->to_local(m->header.stamp);
+          s.stamp = accept(m->header.stamp);
           s.gyro = {m->angular_velocity.x, m->angular_velocity.y, m->angular_velocity.z};
           s.accel = {m->linear_acceleration.x, m->linear_acceleration.y, m->linear_acceleration.z};
-          last_ = hal::steady_now();
           sink(std::move(s));
         });
     started_ = true;
@@ -167,48 +202,54 @@ class Imu : public hal::IImu, private Topic {
   }
 
  private:
-  std::string topic_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr sub_;
 };
 
 class Chassis : public hal::IChassis, private Topic {
  public:
-  Chassis(std::string odom, std::string cmd, bool has) : odom_(std::move(odom)), cmd_(std::move(cmd)), has_(has) {
+  Chassis(std::string odom, std::string cmd, bool has)
+      : Topic(std::move(odom), "nav_msgs/msg/Odometry"), cmd_(std::move(cmd)), has_(has) {
     pub_ = bridge_->node->create_publisher<geometry_msgs::msg::Twist>(cmd_, 10);
   }
   ~Chassis() override { stop(); }
-  std::string description() const override { return "ROS2 底盘 " + odom_ + " -> " + cmd_; }
+  std::string description() const override {
+    return "ROS2 底盘: 指令发 " + cmd_ + (has_ ? ", 里程计收 " + topic_ : std::string(", 无里程计"));
+  }
   hal::Status status() const override {
-    if (!has_) return {started_ ? hal::Health::Ok : hal::Health::Stopped, ""};
-    return state(odom_);
+    hal::Status s = has_ ? state() : hal::Status{started_ ? hal::Health::Ok : hal::Health::Stopped, ""};
+    if (s.health == hal::Health::Ok && s.detail.empty() && pub_->get_subscription_count() == 0) {
+      s.detail = "没有节点订阅 " + cmd_ + " (指令发出去没人收)";
+    }
+    return s;
   }
   bool has_odometry() const override { return has_; }
   bool start(hal::Sink<WheelOdometry> sink) override {
     if (has_) {
       sub_ = bridge_->node->create_subscription<nav_msgs::msg::Odometry>(
-          odom_, rclcpp::SensorDataQoS().keep_last(20), [this, sink](nav_msgs::msg::Odometry::ConstSharedPtr m) {
-            last_ = hal::steady_now();
-            sink({bridge_->to_local(m->header.stamp), {m->twist.twist.linear.x, m->twist.twist.angular.z}});
+          topic_, rclcpp::SensorDataQoS().keep_last(20), [this, sink](nav_msgs::msg::Odometry::ConstSharedPtr m) {
+            sink({accept(m->header.stamp), {m->twist.twist.linear.x, m->twist.twist.angular.z}});
           });
     }
     started_ = true;
     return true;
   }
   void command(const Twist2& t) override {
+    commanded_ = true;
     geometry_msgs::msg::Twist m;
     m.linear.x = t.v;
     m.angular.z = t.w;
     pub_->publish(m);
   }
   void stop() override {
-    if (started_) command({});
+    if (started_ && commanded_) command({});  // 只听不发的时候别往公用的指令话题里插话
     sub_.reset();
     started_ = false;
   }
 
  private:
-  std::string odom_, cmd_;
+  std::string cmd_;
   bool has_;
+  std::atomic<bool> commanded_{false};
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr pub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr sub_;
 };

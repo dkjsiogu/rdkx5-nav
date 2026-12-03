@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <sstream>
 #include <string>
 
 #include <OpenNI.h>
@@ -28,7 +29,10 @@ class Camera : public hal::IDepthCamera, private DeviceThread {
 
  private:
   static std::string fail(const char* what) {
-    return std::string(what) + ": " + openni::OpenNI::getExtendedError();
+    std::string why;  // SDK 的说明里带换行和制表符, 压成一行
+    std::istringstream words(openni::OpenNI::getExtendedError());
+    for (std::string word; words >> word;) why += " " + word;
+    return std::string(what) + ":" + why;
   }
 
   std::string open_device() override {

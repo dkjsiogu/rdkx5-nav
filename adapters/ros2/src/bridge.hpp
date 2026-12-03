@@ -31,10 +31,14 @@ class Bridge {
     if (!b) existing = b = std::make_shared<Bridge>();
     return b;
   }
-  /// ROS 时间戳换到 rdk 时钟: 保留消息的延迟
+  /// 消息时间戳比现在早多少秒
+  double age(const builtin_interfaces::msg::Time& stamp) {
+    return (node->now() - rclcpp::Time(stamp, node->get_clock()->get_clock_type())).seconds();
+  }
+  /// ROS 时间戳换到 rdk 时钟: 保留消息的延迟; 时间戳明显不对时按收到时刻算
   double to_local(const builtin_interfaces::msg::Time& stamp) {
-    const double age = (node->now() - rclcpp::Time(stamp, node->get_clock()->get_clock_type())).seconds();
-    return hal::steady_now() - ((age > 0 && age < 1.0) ? age : 0.0);
+    const double a = age(stamp);
+    return hal::steady_now() - ((a > 0 && a < 1.0) ? a : 0.0);
   }
   /// rdk 时钟换到 ROS 时间戳
   rclcpp::Time to_ros(double local) {

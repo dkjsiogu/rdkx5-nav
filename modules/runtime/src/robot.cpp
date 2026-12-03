@@ -42,7 +42,7 @@ Robot::Robot(const Config& config, hal::Devices devices, std::unique_ptr<nav::IN
       safety_(safety::load_safety_config(config.section("safety"))),
       filter_(estimation::load_filter_config(config.section("estimation")), mount_if(config, "imu")) {
   if (!devices_.lidar) throw ConfigError("没有配置雷达 ([lidar] driver)");
-  if (!devices_.chassis) throw ConfigError("没有配置底盘 ([chassis] driver); 只想看数据用 sensor_check");
+  if (!devices_.chassis) throw ConfigError("没有配置底盘 ([chassis] driver); 只想看数据用 rdk_check");
   if (!navigation_) throw ConfigError("没有导航模块");
   if (config_.low_obstacle) {
     if (!devices_.depth) throw ConfigError("low_obstacle = true 但没有配置深度相机 ([depth] driver)");

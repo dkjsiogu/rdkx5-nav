@@ -46,12 +46,14 @@ endfunction()
 
 # 依赖只朝一个方向 (tools/check_layers.py 按 #include 再查一遍):
 #   common <- hal <- drivers                    硬件抽象和驱动
+#   hal <- diag <- apps/check                   单独点亮一个驱动, 不碰运行时
 #   common <- nav_api <- 导航模块实现            导航整个是一个可替换模块
 #       自带实现 nav_builtin = mapping + planning <- control <- navigation
 #       nav2 实现在 adapters/ros2 (内部用 ROS)
 #   hal + nav_api + perception/estimation/scan/safety <- runtime <- telemetry <- apps
 add_subdirectory(modules/common)
 add_subdirectory(modules/hal)
+add_subdirectory(modules/diag)
 add_subdirectory(modules/nav_api)
 add_subdirectory(modules/scan)
 add_subdirectory(modules/safety)

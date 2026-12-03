@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ALLOWED = {
     "modules/common": {"common"},
     "modules/hal": {"common", "hal"},
+    "modules/diag": {"common", "hal", "diag"},
     "modules/nav_api": {"common", "nav"},
     "modules/scan": {"common", "scan"},
     "modules/safety": {"common", "safety"},

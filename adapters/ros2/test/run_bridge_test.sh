@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 在装了 ROS2 Humble + Nav2 的环境里 (本机用 tools/ros2_test.sh 起容器): 编适配包, 用假的 ROS2
-# 传感器和底盘跑几组导航。可以只跑指定的组: run_bridge_test.sh builtin nav2 control localization
+# 传感器和底盘跑驱动点亮检查和几组导航。可以只跑指定的组: run_bridge_test.sh check builtin nav2
+#   check         rdk_check_ros2 单独点亮 ros2 驱动: 正常数据 / 话题名错 / 类型错 / 缺内参 / 时间戳错 / 试指令
 #   builtin       ros2 驱动 + 自带导航模块
 #   nav2          ros2 驱动 + nav2 模块 (slam_toolbox 在线建图), 结束前存图
 #   control       对照: nav2 模块但不用深度相机 -> 应该撞上低矮障碍
@@ -20,7 +21,7 @@ grep -iE "warning" "$logs/build.log" | head -5 || true
 source build/ros2-install/setup.bash
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 groups=("$@")
-[ ${#groups[@]} -gt 0 ] || groups=(builtin nav2 control localization backstop fault)
+[ ${#groups[@]} -gt 0 ] || groups=(check builtin nav2 control localization backstop fault)
 failed=0
 
 # case <组名> <秒> <期望: pass|collide|safe|stop> <配置> <launch 参数, 空串=不起 Nav2> [主程序参数...]
@@ -86,9 +87,49 @@ PY
   if [ $ok -eq 1 ]; then echo "-- $name 通过"; else echo "-- $name 不通过"; failed=1; fi
 }
 
+# check_case <名字> <期望退出码> <输出里要有的字> <rdk_check_ros2 参数...>
+check_case() {
+  local name=$1 want=$2 text=$3 code=0
+  shift 3
+  ros2 run rdk_ros2_bridge rdk_check_ros2 "$@" >"$logs/check.$name.log" 2>&1 || code=$?
+  if [ $code -eq "$want" ] && grep -qF "$text" "$logs/check.$name.log"; then
+    echo "-- check/$name 通过: $(grep -F "$text" "$logs/check.$name.log" | head -1 | sed 's/^ *//' | cut -c1-160)"
+  else
+    echo "-- check/$name 不通过 (退出码 $code)"
+    tail -30 "$logs/check.$name.log"
+    failed=1
+  fi
+}
+
+run_check_group() {
+  python3 $here/fake_ros_sensors.py config/sim/mixed.ini 45 >"$logs/check.fake.log" 2>&1 &
+  local fake=$!
+  sleep 2
+  # 假传感器是单线程 python, 名义 100 Hz 的 IMU 实际只发得出 45~60 Hz (ros2 topic hz 看到的一样)
+  check_case good 0 "朝上" -c $here/bridge.ini --set imu.min_rate=30 --seconds 6
+  if grep -qE "✗|! " "$logs/check.good.log"; then
+    echo "-- check/good 不通过: 好数据不该有错误或提醒"
+    cat "$logs/check.good.log"
+    failed=1
+  fi
+  check_case topic 2 "没有节点在发 /nope" lidar=ros2 lidar.topic=/nope --seconds 5
+  check_case type 2 "要 sensor_msgs/msg/LaserScan" lidar=ros2 lidar.topic=/imu/data_raw --seconds 5
+  check_case info 2 "没收到相机内参 /nope" depth=ros2 depth.info_topic=/nope --seconds 5
+  check_case drive 0 "左转: 指令" -c $here/bridge.ini chassis --drive --yes
+  kill $fake 2>/dev/null || true
+  wait $fake 2>/dev/null || true
+  STAMP_OFFSET=-30 python3 $here/fake_ros_sensors.py config/sim/mixed.ini 12 >"$logs/check.fake2.log" 2>&1 &
+  fake=$!
+  sleep 2
+  check_case stamp 0 "已按收到时刻处理" imu=ros2 --seconds 5
+  kill $fake 2>/dev/null || true
+  wait $fake 2>/dev/null || true
+}
+
 here=adapters/ros2/test
 for g in "${groups[@]}"; do
   case $g in
+    check) run_check_group ;;
     builtin) run_case builtin 45 pass $here/bridge.ini "" ;;
     nav2)
       rm -f "$logs"/map.pgm "$logs"/map.yaml

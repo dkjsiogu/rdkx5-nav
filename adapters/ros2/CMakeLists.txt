@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 project(rdk_ros2_bridge CXX)
 
 # 可选的 ROS2 适配包: 核心工程原样编进来 (add_subdirectory), 这里多两样东西:
-#   driver = ros2    把现成的 ROS2 传感器话题接成硬件接口
+#   driver = ros2    把现成的 ROS2 传感器话题接成硬件接口 (rdk_check_ros2 单独点亮)
 #   module = nav2    用 slam_toolbox / AMCL + Nav2 当导航模块 (装了 Nav2 才编)
 set(CMAKE_CXX_STANDARD 17)
 if(NOT CMAKE_BUILD_TYPE)
@@ -36,6 +36,12 @@ target_include_directories(rdk_robot_ros2 PRIVATE src ${_rdk}/apps/robot)
 ament_target_dependencies(rdk_robot_ros2 rclcpp sensor_msgs nav_msgs geometry_msgs)
 target_link_libraries(rdk_robot_ros2 rdk_runtime rdk_telemetry rdk_drivers rdk_nav_builtin)
 
+# 点亮单个驱动: 和本机版 rdk_check 同一份代码, 多登记了 driver = ros2
+add_executable(rdk_check_ros2 src/check_main.cpp src/ros2_drivers.cpp ${_rdk}/apps/check/app.cpp)
+target_include_directories(rdk_check_ros2 PRIVATE src ${_rdk}/apps/check)
+ament_target_dependencies(rdk_check_ros2 rclcpp sensor_msgs nav_msgs geometry_msgs)
+target_link_libraries(rdk_check_ros2 rdk_diag rdk_drivers)
+
 if(RDK_WITH_NAV2)
   target_sources(rdk_robot_ros2 PRIVATE src/nav2_navigation.cpp)
   target_compile_definitions(rdk_robot_ros2 PRIVATE RDK_WITH_NAV2)
@@ -54,7 +60,8 @@ else()
 endif()
 
 if(RDK_RUNTIME_RPATH)
-  set_target_properties(rdk_robot_ros2 PROPERTIES BUILD_RPATH "${RDK_RUNTIME_RPATH}" INSTALL_RPATH "${RDK_RUNTIME_RPATH}")
+  set_target_properties(rdk_robot_ros2 rdk_check_ros2 PROPERTIES BUILD_RPATH "${RDK_RUNTIME_RPATH}"
+                        INSTALL_RPATH "${RDK_RUNTIME_RPATH}")
 endif()
-install(TARGETS rdk_robot_ros2 DESTINATION lib/${PROJECT_NAME})
+install(TARGETS rdk_robot_ros2 rdk_check_ros2 DESTINATION lib/${PROJECT_NAME})
 ament_package()

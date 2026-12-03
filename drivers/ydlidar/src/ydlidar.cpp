@@ -1,7 +1,11 @@
 #include "rdk/drivers/ydlidar.hpp"
 
+#include <unistd.h>
+
+#include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <string>
 
@@ -35,6 +39,8 @@ class Lidar : public hal::ILidar, private DeviceThread {
 
  private:
   std::string open_device() override {
+    // SDK 打不开串口只会报 "Unknown error", 先自己看一眼能不能打开
+    if (access(s_.port.c_str(), R_OK | W_OK) != 0) return "打不开 " + s_.port + ": " + std::strerror(errno);
     laser_ = std::make_unique<CYdLidar>();
     auto str = [this](int key, const std::string& v) { laser_->setlidaropt(key, v.c_str(), static_cast<int>(v.size())); };
     auto num = [this](int key, int v) { laser_->setlidaropt(key, &v, sizeof(int)); };
@@ -60,7 +66,9 @@ class Lidar : public hal::ILidar, private DeviceThread {
     real(LidarPropMaxRange, s_.range_max);
     real(LidarPropMinRange, s_.range_min);
     real(LidarPropScanFrequency, s_.frequency);
-    if (!laser_->initialize()) return std::string("初始化失败: ") + laser_->DescribeError();
+    if (!laser_->initialize()) {
+      return std::string("初始化失败 (波特率 / 型号参数不对, 或雷达没供电?): ") + laser_->DescribeError();
+    }
     if (!laser_->turnOn()) return std::string("启动扫描失败: ") + laser_->DescribeError();
     failures_ = 0;
     return "";

@@ -3,6 +3,7 @@
 
     python3 fake_ros_sensors.py <场景.ini> [秒数]
 退出时打印 RESULT: 终点离目标距离和碰撞次数。只用来验证 ROS2 适配层。
+环境变量 STAMP_OFFSET (秒) 故意把消息时间戳挪开, 用来试时间戳不对时的提示。
 """
 import math
 import os
@@ -13,6 +14,7 @@ import numpy as np
 import rclpy
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
+from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image, Imu, LaserScan
@@ -90,6 +92,9 @@ class Fake(Node):
         self.create_timer(0.1, self.depth)
         self.create_timer(0.1, self.trace)
 
+    def stamp(self):
+        return (self.get_clock().now() + Duration(seconds=float(os.environ.get("STAMP_OFFSET", 0)))).to_msg()
+
     def trace(self):
         self.advance()
         print(f"STATE {time.time():.3f} {self.pose[0]:.3f} {self.pose[1]:.3f} {self.v:.3f}", flush=True)
@@ -133,7 +138,7 @@ class Fake(Node):
 
     def step(self):
         self.advance()
-        stamp = self.get_clock().now().to_msg()
+        stamp = self.stamp()
         imu = Imu()
         imu.header.stamp = stamp
         imu.angular_velocity.z = self.w + 0.008 + float(self.rng.normal(0, 0.004))
@@ -171,7 +176,7 @@ class Fake(Node):
         dirs = np.stack([np.cos(a), np.sin(a), np.zeros(400)], 1) @ rot.T
         r = self.cast(origin, dirs, False) + self.rng.normal(0, 0.01, 400)
         m = LaserScan()
-        m.header.stamp = self.get_clock().now().to_msg()
+        m.header.stamp = self.stamp()
         m.angle_min, m.angle_increment = -math.pi, 2 * math.pi / 400
         m.angle_max = m.angle_min + 399 * m.angle_increment
         m.range_min, m.range_max = 0.05, 12.0
@@ -187,7 +192,7 @@ class Fake(Node):
         zz = np.where(ok, z, 0)
         zz = np.where(ok, zz + self.rng.normal(0, 1, z.shape) * (0.001 + 0.0025 * zz * zz), 0)
         m = Image()
-        m.header.stamp = self.get_clock().now().to_msg()
+        m.header.stamp = self.stamp()
         m.width, m.height, m.encoding, m.step = self.width, self.height, "16UC1", self.width * 2
         m.data = np.clip(np.round(zz * 1000), 0, 65535).astype(np.uint16).tobytes()
         info = CameraInfo()

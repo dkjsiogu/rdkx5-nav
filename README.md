@@ -7,7 +7,7 @@ RDK X5 (8G) 样机: 2D 雷达 + 深度相机 + 九轴 + 差速底盘的建图、
 都是改配置里的一行: 硬件 `[lidar] driver = ...`, 导航 `[navigation] module = ...`。
 
 ```
-应用层     apps/            rdk_robot (主程序+监控页) / rdk_sensor_check / rdk_depth_calib / rdk_sim_run
+应用层     apps/            rdk_robot (主程序+监控页) / rdk_check / rdk_depth_calib / rdk_sim_run
            modules/runtime  只认下面两个接口; 低矮障碍识别、里程计、安全层、监控页在框架里
 接口层     modules/hal      硬件接口                      modules/nav_api   导航接口
 实现层     drivers/…        ydlidar openni witmotion      nav2     slam_toolbox / AMCL + Nav2 (实机默认)
@@ -64,19 +64,83 @@ tools/ros2_test.sh image
 tools/ros2_test.sh
 ```
 
+## 点亮驱动: 一块一块加
+
+每个驱动都能单独跑: `rdk_check` 只起你点名的驱动 (不起运行时和导航), 看数据有没有源源不断进来、
+格式合不合接口约定, 每秒刷新一次, Ctrl+C 结束:
+
+```
+设备  驱动          结论      频率
+雷达  sim           ✓ 正常    10.0 Hz
+IMU   witmotion     ✗ 错误      --
+
+雷达  仿真雷达
+  ✓ 频率 10.0 Hz (要 >= 5)
+  ✓ 时间戳正常, 延迟 2 ms
+  ✓ 400 束, 覆盖 360 度
+  ✓ 有效读数 100%
+  前 6.55  左 2.02  后 1.01  右 2.02 m (挡一边看哪个数变)
+
+IMU   WitMotion 九轴 @ /dev/ttyUSB9
+  ✗ 6 s 没有任何数据: 打不开 /dev/ttyUSB9: No such file or directory
+```
+
+电脑上先拿仿真看一眼长什么样:
+
+```bash
+build/host/apps/rdk_check -c config/sim/mixed.ini
+```
+
+板子上一个一个来。不用配置文件直接试一个驱动 (`名字=驱动`, `名字.键=值`):
+
+```bash
+build/board/apps/rdk_check lidar=ydlidar lidar.port=/dev/ttyUSB0
+```
+
+按配置点亮一个, 或几个一起 (不写名字 = 配置里的全部):
+
+```bash
+build/board/apps/rdk_check -c config/robot.ini imu
+```
+
+```bash
+build/board/apps/rdk_check -c config/robot.ini lidar imu depth chassis
+```
+
+接公司现成的 ROS2 传感器节点时用 ROS2 版 (编法见下一节), 话题名错、类型错、缺相机内参会直接说出来:
+
+```bash
+ros2 run rdk_ros2_bridge rdk_check_ros2 lidar=ros2 lidar.topic=/scan
+```
+
+底盘默认只听里程计。要试指令得加 `--drive` (**轮子会转: 先架空, 手边有急停**; 会要求输入 yes), 它发一小段前进和左转,
+对照里程计判断方向:
+
+```bash
+build/board/apps/rdk_check -c config/robot.ini chassis --drive
+```
+
+| 设备 | 查什么 (车停平地不动时看) |
+|---|---|
+| 通用 | 有没有数据、频率、断流、时间戳时基和倒退; 没数据时给出驱动自己报的原因 |
+| `lidar` | 束数和角度单位、量程字段、距离单位、有效读数比例; 打印前后左右的距离 |
+| `depth` / `depth_aux` | 尺寸、内参是否可信、深度单位、有效比例; 打印画面中央距离 |
+| `imu` | 加速度单位、按 `mount` 换到车体后重力是否朝上、角速度单位和零偏、数值卡死 |
+| `chassis` | 里程计频率和数值范围; `--drive` 时指令和里程计的方向、大小 |
+
+结论分 `✓ 正常`、`! 注意` (能用但有可疑)、`✗ 错误`、`… 等待`。`--seconds 8` 看 8 秒给结论就退出 (退出码 0 = 没有错误),
+`--list` 列出能用的驱动, `--verbose` 把厂商 SDK 自己打的日志也显示出来 (默认丢掉)。不加 `--drive` 不发运动指令 (串口底盘退出时补发一次停车; ROS2 底盘什么都不发)。
+
 ## 在板子上 (还没做过)
 
-装编译依赖 (`deploy/rdk_setup.sh`), 另外要有 ROS2 Humble、Nav2、slam_toolbox。装好后自检传感器 (不需要 ROS):
+装编译依赖 (`deploy/rdk_setup.sh`) 后编译 (这一步不需要 ROS):
 
 ```bash
 cmake -S . -B build/board && cmake --build build/board -j 4
 ```
 
-```bash
-build/board/apps/rdk_sensor_check -c config/robot.ini
-```
-
-自检全过, 按 [联调步骤](docs/设计文档.md) 往下走。实机导航用 ROS2 版主程序 (在仓库根目录):
+然后按下一节把驱动一个一个点亮, 全部 ✓ 再按 [联调步骤](docs/设计文档.md) 往下走。导航另外要有 ROS2 Humble、
+Nav2、slam_toolbox, 用 ROS2 版主程序 (在仓库根目录):
 
 ```bash
 colcon build --base-paths adapters/ros2 --build-base build/ros2 --install-base build/ros2-install --cmake-args -DCMAKE_BUILD_TYPE=Release
