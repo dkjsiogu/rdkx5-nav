@@ -22,11 +22,25 @@ RDK X5 (8G) 样机: 2D 雷达 + 深度相机 + 九轴 + 差速底盘的建图、
 
 ## 在电脑上
 
-需要 CMake、C++17 编译器、Eigen3、Python3。拉厂商 SDK (T-mini 和 Astra 驱动要用; 不拉也能编, 只是少这两个驱动):
+换一台 Ubuntu 电脑从零开始。仓库是私有的, 先自己登录好 GitHub; 默认分支还是旧版本时带上 `-b`:
+
+```bash
+git clone -b layered-nav-module https://github.com/dkjsiogu/rdkx5-nav.git
+```
+
+依赖只有 CMake、C++17 编译器、Eigen3、Python3、git (下面命令里还用了 Ninja):
+
+```bash
+sudo apt-get install -y cmake g++ ninja-build libeigen3-dev python3 git
+```
+
+拉厂商 SDK (T-mini 和 Astra 驱动要用; 不拉也能编, 只是少这两个驱动):
 
 ```bash
 tools/fetch_third_party.sh
 ```
+
+板子不能联网时: 在电脑上 clone 并跑完上面这步, 把整个目录 (不含 `build/`) 拷到板子上再编。
 
 ```bash
 cmake -S . -B build/host -G Ninja && cmake --build build/host

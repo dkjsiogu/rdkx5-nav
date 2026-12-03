@@ -3,11 +3,9 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$root/third_party"
-python3 - "$root/third_party.repos" <<'EOF' |
-import sys, yaml
-for name, r in yaml.safe_load(open(sys.argv[1]))["repositories"].items():
-    print(name, r["url"], r["version"])
-EOF
+# third_party.repos 的格式固定 (名字缩进两格, 字段缩进四格), 不为它要求装 python3-yaml
+awk '/^  [^ #][^ ]*:$/ {name = substr($1, 1, length($1) - 1)} /^    url:/ {url = $2} /^    version:/ {print name, url, $2}' \
+  "$root/third_party.repos" |
 while read -r name url rev; do
   dir="$root/third_party/$name"
   if [ -d "$dir/.git" ]; then
