@@ -202,6 +202,42 @@ TEST(Detector, ForgetsOnlyFarCells) {
   EXPECT_EQ(r.occupied_in(kLow), 0);
 }
 
+TEST(Detector, GradualFadingAndKeepForget) {
+  Config c;
+  c.forget_after = 10.0;
+  c.keep_forget_after = 15.0;
+  Rec r(c);
+  for (int i = 0; i < 6; ++i) r.look(0, {kLow});
+  ASSERT_GE(r.occupied_in(kLow), 6);
+  // 刚看到时 freshness == 1
+  for (const auto& cell : r.detector.occupied()) EXPECT_NEAR(cell.freshness, 1.0, 0.05);
+  // 在盲区内过了一半时间: 仍在记忆里, 但 freshness 已经衰减
+  r.time += 10.0;
+  r.look(0.9, {kLow});
+  ASSERT_GE(r.occupied_in(kLow), 6);
+  bool faded = false;
+  for (const auto& cell : r.detector.occupied()) faded = faded || cell.freshness < 0.7f;
+  EXPECT_TRUE(faded);
+  // 超过 keep_forget_after 后自动消散
+  r.time += 10.0;
+  r.look(0.9, {kLow});
+  EXPECT_EQ(r.occupied_in(kLow), 0);
+}
+
+TEST(Detector, DepthPreviewMarksBoxAndDistance) {
+  Rec r;
+  for (int i = 0; i < 3; ++i) r.look(0, {kLow});
+  const auto& p = r.detector.depth_preview();
+  EXPECT_GT(p.width, 0);
+  EXPECT_GT(p.height, 0);
+  EXPECT_EQ(p.pixels.size(), static_cast<std::size_t>(p.width) * p.height);
+  ASSERT_GE(p.boxes.size(), 1u);
+  // 盒子在 x = 1.2 m, 相机在 x = 0.08 m, 距离约 1.1~1.3 m, 高 5 cm
+  EXPECT_NEAR(p.boxes[0].dist, 1.2, 0.25);
+  EXPECT_NEAR(p.boxes[0].height, 0.05, 0.03);
+  EXPECT_FALSE(p.boxes[0].drop);
+}
+
 // 闭环 / 重定位让地图系跳一下: 记忆整体搬过去, 一格不丢
 TEST(Detector, MemoryMovesWithMapJump) {
   Rec r;

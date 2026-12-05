@@ -1,12 +1,14 @@
 """整套起法: Nav2 导航模块要的 ROS 节点 + 框架主程序。
 
-    ros2 launch rdk_ros2_bridge nav.launch.py config:=/路径/robot.ini                      # 在线建图 + 导航
+    ros2 launch rdk_ros2_bridge nav.launch.py config:=/路径/robot.ini slam:=cartographer  # Google Cartographer 实时活地图
+    ros2 launch rdk_ros2_bridge nav.launch.py config:=/路径/robot.ini                      # slam_toolbox 在线建图 + 导航
     ros2 launch rdk_ros2_bridge nav.launch.py config:=... mode:=localization map:=/路径/site.yaml
 
 参数:
   config          框架配置 ini。留空则只起 ROS 节点, 主程序自己另开:
                   ros2 run rdk_ros2_bridge rdk_robot_ros2 -c <配置>
-  mode            slam (slam_toolbox) | localization (map_server + AMCL)
+  mode            slam | localization (map_server + AMCL)
+  slam            slam_toolbox (默认) | cartographer (Google Cartographer 实时裁剪活地图)
   map             localization 模式的地图 yaml
   obstacle_layer  false = 代价地图不吃框架给的低矮障碍 (对照)
   extra_params    再叠一个参数文件
@@ -54,9 +56,24 @@ def setup(context):
     ]
 
     mode = arg("mode")
+    slam = arg("slam")
     if mode == "slam":
-        actions.append(node("slam_toolbox", "async_slam_toolbox_node", "slam_toolbox",
-                            parameters=[f"{share}/config/slam.yaml"]))
+        if slam == "cartographer":
+            actions += [
+                Node(package="cartographer_ros", executable="cartographer_node", name="cartographer_node",
+                     output="screen",
+                     arguments=["-configuration_directory", f"{share}/config",
+                                "-configuration_basename", "cartographer_2d.lua"],
+                     remappings=[("scan", "/rdk/scan"), ("odom", "/rdk/odom")]),
+                Node(package="cartographer_ros", executable="cartographer_occupancy_grid_node",
+                     name="cartographer_occupancy_grid_node", output="screen",
+                     arguments=["-resolution", "0.05", "-publish_period_sec", "0.5"]),
+            ]
+        elif slam == "slam_toolbox":
+            actions.append(node("slam_toolbox", "async_slam_toolbox_node", "slam_toolbox",
+                                parameters=[f"{share}/config/slam.yaml"]))
+        else:
+            raise RuntimeError("slam 只能是 cartographer 或 slam_toolbox")
     elif mode == "localization":
         if not arg("map"):
             raise RuntimeError("mode:=localization 要给 map:=<地图.yaml>")
@@ -80,6 +97,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("config", default_value=""),
         DeclareLaunchArgument("mode", default_value="slam"),
+        DeclareLaunchArgument("slam", default_value="slam_toolbox"),
         DeclareLaunchArgument("map", default_value=""),
         DeclareLaunchArgument("obstacle_layer", default_value="true"),
         DeclareLaunchArgument("extra_params", default_value=""),

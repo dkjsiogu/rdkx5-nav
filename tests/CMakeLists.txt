@@ -10,6 +10,7 @@ rdk_test(test_core DEPS rdk_hal rdk_estimation)
 rdk_test(test_perception DEPS rdk_perception)
 rdk_test(test_navigation DEPS rdk_mapping rdk_navigation rdk_safety)
 rdk_test(test_diag DEPS rdk_diag)
+rdk_test(test_explorer DEPS rdk_runtime)
 rdk_test(test_drivers DEPS rdk_driver_sim rdk_driver_replay rdk_driver_witmotion rdk_driver_serial_chassis rdk_telemetry rdk_nav_builtin)
 
 find_package(Python3 COMPONENTS Interpreter QUIET)

@@ -10,6 +10,7 @@ struct Sample {
   Eigen::Vector3f p;    ///< base 系
   Eigen::Vector3f dir;  ///< base 系里单位深度对应的位移 (R * K^-1 [u v 1])
   float z;              ///< 沿光轴的深度
+  int pu = 0, pv = 0;   ///< 预览图格子坐标
 };
 
 /// 点到相机的水平距离
@@ -108,13 +109,30 @@ FrameStats Detector::process(const FrameInput& input) {
   const Eigen::Matrix3f rotation = input.base_from_camera.linear().cast<float>();
   const Eigen::Vector3f origin_f = origin.cast<float>();
   const int step = stride(cam);
+  const int pw = (cam.width - step / 2 + step - 1) / step;
+  const int ph = (cam.height - step / 2 + step - 1) / step;
+  const bool make_preview = !input.mark_only && pw > 0 && ph > 0;
+  std::vector<float> preview_height;
+  if (make_preview) {
+    preview_.width = pw;
+    preview_.height = ph;
+    preview_.min_range = static_cast<float>(config_.min_range);
+    preview_.max_range = static_cast<float>(config_.max_range);
+    preview_.pixels.assign(static_cast<std::size_t>(pw) * ph, 0);
+    preview_.boxes.clear();
+    preview_height.assign(static_cast<std::size_t>(pw) * ph, 0.f);
+  }
 
   std::vector<Sample> samples;
-  samples.reserve((cam.width / step + 1) * (cam.height / step + 1));
-  for (int v = step / 2; v < cam.height; v += step) {
-    for (int u = step / 2; u < cam.width; u += step) {
+  samples.reserve(static_cast<std::size_t>(pw) * ph);
+  for (int v = step / 2, pv = 0; v < cam.height; v += step, ++pv) {
+    for (int u = step / 2, pu = 0; u < cam.width; u += step, ++pu) {
       ++stats.sampled_pixels;
       const float z = frame.at(u, v);
+      if (make_preview && z > 0 && std::isfinite(z)) {
+        const auto mm = static_cast<std::uint16_t>(std::clamp<int>(static_cast<int>(std::lround(z * 1000.f)), 1, 16383));
+        preview_.pixels[static_cast<std::size_t>(pv) * pw + pu] = mm;
+      }
       if (!(z >= config_.min_range && z <= config_.max_range)) continue;
       const Eigen::Vector3f ray(static_cast<float>((u - cam.cx) / cam.fx), static_cast<float>((v - cam.cy) / cam.fy),
                                 1.f);
@@ -122,6 +140,8 @@ FrameStats Detector::process(const FrameInput& input) {
       s.dir = rotation * ray;
       s.p = origin_f + s.dir * z;
       s.z = z;
+      s.pu = pu;
+      s.pv = pv;
       if (std::hypot(s.p.x(), s.p.y()) < config_.self_radius && s.p.z() < config_.robot_height) continue;
       samples.push_back(s);
     }
@@ -175,6 +195,11 @@ FrameStats Detector::process(const FrameInput& input) {
       t.max_h = std::max(t.max_h, hf);
       live_points_.push_back(s.p);
       ++stats.obstacle_pixels;
+      if (make_preview) {
+        const std::size_t idx = static_cast<std::size_t>(s.pv) * pw + s.pu;
+        preview_.pixels[idx] = static_cast<std::uint16_t>((preview_.pixels[idx] & 0x3FFFu) | (2u << 14));
+        preview_height[idx] = hf;
+      }
     } else if (config_.detect_drops && h < -std::max(config_.drop_height, band)) {
       // 视线穿过地面打到了下面: 坑沿在视线和地面平面的交点
       if (dhdz >= -1e-6) continue;
@@ -186,13 +211,76 @@ FrameStats Detector::process(const FrameInput& input) {
       t.min_h = std::min(t.min_h, static_cast<float>(h));
       live_points_.push_back(q.cast<float>());
       ++stats.drop_pixels;
+      if (make_preview) {
+        const std::size_t idx = static_cast<std::size_t>(s.pv) * pw + s.pu;
+        preview_.pixels[idx] = static_cast<std::uint16_t>((preview_.pixels[idx] & 0x3FFFu) | (3u << 14));
+        preview_height[idx] = static_cast<float>(h);
+      }
     } else if (std::abs(h) <= std::max(config_.passable_height, band) && band <= 2 * config_.min_target_height) {
       ++tally_at(s.p.cast<double>(), s.z).ground;
       ++stats.ground_pixels;
+      if (make_preview) {
+        const std::size_t idx = static_cast<std::size_t>(s.pv) * pw + s.pu;
+        preview_.pixels[idx] = static_cast<std::uint16_t>((preview_.pixels[idx] & 0x3FFFu) | (1u << 14));
+      }
     }
   }
 
+  // 把深度图里标红的障碍连通聚类成框, 给监控页显示距离和高度
+  if (make_preview) {
+    std::vector<std::uint8_t> visited(static_cast<std::size_t>(pw) * ph, 0);
+    std::vector<int> queue;
+    std::vector<float> dists, heights;
+    for (int pv = 0; pv < ph; ++pv) {
+      for (int pu = 0; pu < pw; ++pu) {
+        const std::size_t start = static_cast<std::size_t>(pv) * pw + pu;
+        const std::uint8_t lbl = static_cast<std::uint8_t>(preview_.pixels[start] >> 14);
+        if ((lbl != 2 && lbl != 3) || visited[start]) continue;
+        queue.clear();
+        dists.clear();
+        heights.clear();
+        visited[start] = 1;
+        queue.push_back(static_cast<int>(start));
+        int u0 = pu, u1 = pu, v0 = pv, v1 = pv;
+        for (std::size_t head = 0; head < queue.size(); ++head) {
+          const int cur = queue[head];
+          const int cv = cur / pw, cu = cur % pw;
+          const std::uint16_t raw = preview_.pixels[cur];
+          const float d_m = (raw & 0x3FFFu) * 0.001f;
+          u0 = std::min(u0, cu);
+          u1 = std::max(u1, cu);
+          v0 = std::min(v0, cv);
+          v1 = std::max(v1, cv);
+          if (d_m > 0) dists.push_back(d_m);
+          heights.push_back(preview_height[cur]);
+          const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+          for (const auto& dir : dirs) {
+            const int nu = cu + dir[0], nv = cv + dir[1];
+            if (nu < 0 || nv < 0 || nu >= pw || nv >= ph) continue;
+            const std::size_t ni = static_cast<std::size_t>(nv) * pw + nu;
+            if (visited[ni] || (preview_.pixels[ni] >> 14) != lbl) continue;
+            const float nd_m = (preview_.pixels[ni] & 0x3FFFu) * 0.001f;
+            if (std::abs(nd_m - d_m) > 0.25f) continue;  // 深度跳变 > 25 cm 不合并成同一个框
+            visited[ni] = 1;
+            queue.push_back(static_cast<int>(ni));
+          }
+        }
+        if (dists.size() < 12) continue;
+        const std::size_t p10 = dists.size() / 10;
+        std::nth_element(dists.begin(), dists.begin() + p10, dists.end());
+        const std::size_t p90 = heights.size() * 9 / 10;
+        std::nth_element(heights.begin(), heights.begin() + p90, heights.end());
+        preview_.boxes.push_back({u0, v0, u1, v1, dists[p10], heights[p90], lbl == 3});
+      }
+    }
+    std::sort(preview_.boxes.begin(), preview_.boxes.end(),
+              [](const DepthPreview::Box& a, const DepthPreview::Box& b) { return a.dist < b.dist; });
+    if (preview_.boxes.size() > 6) preview_.boxes.resize(6);
+  }
+
   const Eigen::Vector3d robot = input.world_from_base.translation();
+  last_stamp_ = input.stamp;
+  last_robot_ = robot.head<2>();
   for (const auto& [k, t] : tallies) {
     const int need = min_support(cam, t.range);
     const bool obstacle = t.obstacle >= need;
@@ -241,7 +329,8 @@ FrameStats Detector::process(const FrameInput& input) {
         }
       }
     }
-    const bool stale = input.stamp - cell.last_hit > config_.forget_after && distance > config_.keep_radius;
+    const double ttl = distance <= config_.keep_radius ? config_.keep_forget_after : config_.forget_after;
+    const bool stale = ttl > 0 && input.stamp - cell.last_hit > ttl;
     if (cell.log_odds <= 0 || distance > config_.window_radius || stale) {
       it = cells_.erase(it);
     } else {
@@ -273,6 +362,15 @@ std::vector<CellPoint> Detector::occupied() const {
     center(k, p.x, p.y);
     p.height = cell.height;
     p.drop = cell.drop;
+    const double distance = std::hypot(p.x - last_robot_.x(), p.y - last_robot_.y());
+    const double ttl = distance <= config_.keep_radius ? config_.keep_forget_after : config_.forget_after;
+    if (ttl > 0 && last_stamp_ > cell.last_hit) {
+      const double age = last_stamp_ - cell.last_hit;
+      const double fade_start = 0.25 * ttl;
+      p.freshness = age <= fade_start
+                        ? 1.f
+                        : static_cast<float>(std::clamp(1.0 - (age - fade_start) / (ttl - fade_start), 0.15, 1.0));
+    }
     out.push_back(p);
   }
   return out;

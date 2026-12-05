@@ -53,7 +53,8 @@ struct DetectorConfig {
   double log_max = 3.5;
   double occupied_threshold = 1.2;  ///< 默认两帧确认
   double forget_after = 60.0;       ///< s, 这么久没再看到、且离车够远的格子忘掉
-  double keep_radius = 1.2;         ///< m, 车周围这个半径以内永远不按时间遗忘 (盲区就在这里面)
+  double keep_radius = 1.2;         ///< m, 车周围这个半径以内优先保留 (盲区就在这里面)
+  double keep_forget_after = 0.0;   ///< s, 车周 keep_radius 以内未再看到多久后消散 (0 = 永不按时间遗忘)
   double timing_sigma = 0.02;       ///< s, 图像时间戳和里程计对不齐的量; 转得快时不做清除
 
   // 地面平面拟合

@@ -30,7 +30,23 @@ struct Cell {
 struct CellPoint {
   double x = 0, y = 0;  ///< 世界系, 格子中心
   float height = 0;
+  float freshness = 1;  ///< 0..1, 1 = 刚看到, 随未观测时间衰减 (供可视化淡出)
   bool drop = false;
+};
+
+/// 深度图可视化快照 (降采样到 sample_columns 宽):
+/// pixels 每个 uint16_t 的低 14 位是深度毫米 (0=无效), 高 2 位是分类 (0=普通/高于车, 1=地面, 2=障碍, 3=坑/台阶向下)
+struct DepthPreview {
+  struct Box {
+    int u0 = 0, v0 = 0, u1 = 0, v1 = 0;  ///< 预览图像素坐标
+    float dist = 0;                      ///< m, 最近距离 (10% 分位, 抗单点噪点)
+    float height = 0;                    ///< m, 相对地面高度 (坑为负)
+    bool drop = false;
+  };
+  int width = 0, height = 0;
+  float min_range = 0.6f, max_range = 3.5f;
+  std::vector<std::uint16_t> pixels;
+  std::vector<Box> boxes;
 };
 
 struct FrameStats {
@@ -70,6 +86,8 @@ class Detector {
   const std::vector<CellPoint>& free_cells() const { return free_cells_; }
   /// 本帧的障碍点 (base 系), 给实时显示用
   const std::vector<Eigen::Vector3f>& live_points() const { return live_points_; }
+  /// 最新一帧深度图可视化快照 (含障碍标红掩码和测距框)
+  const DepthPreview& depth_preview() const { return preview_; }
 
   void clear() { cells_.clear(); }
   /// 世界系发生跳变 (闭环、重定位) 时把记忆整体搬过去: 新坐标 = motion * 旧坐标
@@ -103,6 +121,9 @@ class Detector {
   std::unordered_map<std::uint64_t, Cell> cells_;
   std::vector<CellPoint> free_cells_;
   std::vector<Eigen::Vector3f> live_points_;
+  DepthPreview preview_;
+  double last_stamp_ = 0;
+  Eigen::Vector2d last_robot_ = Eigen::Vector2d::Zero();
 };
 
 }  // namespace rdk::perception

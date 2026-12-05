@@ -34,6 +34,7 @@ class Dashboard {
   void serve();
   std::string state_json() const;
   std::string grid_binary() const;
+  std::string depth_binary() const;
 
   runtime::Robot& robot_;
   DashboardConfig config_;

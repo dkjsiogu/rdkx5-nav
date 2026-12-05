@@ -40,7 +40,8 @@ Robot::Robot(const Config& config, hal::Devices devices, std::unique_ptr<nav::IN
       aux_mount_(config.section("depth_aux").has("mount") ? mount_if(config, "depth_aux") : depth_mount_),
       imu_rotation_(mount_if(config, "imu").transform().linear()),
       safety_(safety::load_safety_config(config.section("safety"))),
-      filter_(estimation::load_filter_config(config.section("estimation")), mount_if(config, "imu")) {
+      filter_(estimation::load_filter_config(config.section("estimation")), mount_if(config, "imu")),
+      explorer_(load_explorer_config(config.section("explorer"))) {
   if (!devices_.lidar) throw ConfigError("没有配置雷达 ([lidar] driver)");
   if (!devices_.chassis) throw ConfigError("没有配置底盘 ([chassis] driver); 只想看数据用 rdk_check");
   if (!navigation_) throw ConfigError("没有导航模块");
@@ -102,8 +103,9 @@ void Robot::cancel_goal() { post({Command::Cancel, {}, false, ""}); }
 void Robot::set_pose(const Pose2& pose) { post({Command::SetPose, pose, false, ""}); }
 void Robot::clear_obstacle_memory() { post({Command::ClearMemory, {}, false, ""}); }
 void Robot::request_map_save(const std::string& prefix) { post({Command::SaveMap, {}, false, prefix}); }
+void Robot::set_auto_mode(AutoMode mode) { post({Command::Auto, {}, false, "", mode}); }
 
-void Robot::run_commands(double) {
+void Robot::run_commands(double now) {
   std::vector<Command> pending;
   {
     std::lock_guard<std::mutex> lock(command_mutex_);
@@ -112,10 +114,12 @@ void Robot::run_commands(double) {
   for (const auto& c : pending) {
     switch (c.kind) {
       case Command::Goal:
+        if (explorer_.mode() != AutoMode::Off) explorer_.set_mode(AutoMode::Off, now);
         RDK_INFO("robot", "目标 (%.2f, %.2f)", c.pose.x, c.pose.y);
         navigation_->set_goal(c.pose, c.heading);
         break;
       case Command::Cancel:
+        if (explorer_.mode() != AutoMode::Off) explorer_.set_mode(AutoMode::Off, now);
         navigation_->cancel();
         break;
       case Command::SetPose:
@@ -125,6 +129,7 @@ void Robot::run_commands(double) {
       case Command::ClearMemory:
         if (detector_) detector_->clear();
         navigation_->forget();
+        explorer_.reset_memory();
         break;
       case Command::SaveMap:
         if (navigation_->save_map(c.text)) {
@@ -132,6 +137,10 @@ void Robot::run_commands(double) {
         } else {
           RDK_ERROR("robot", "地图保存失败: %s", c.text.c_str());
         }
+        break;
+      case Command::Auto:
+        explorer_.set_mode(c.auto_mode, now);
+        if (c.auto_mode == AutoMode::Off) navigation_->cancel();
         break;
     }
   }
@@ -188,7 +197,11 @@ void Robot::handle_scan(const LaserScan& scan) {
 void Robot::follow_map_jumps() {
   const Pose2 now = navigation_->map_from_odom();
   const int jumps = navigation_->localization().jumps;
-  if (jumps != jumps_ && detector_) detector_->move_memory(now * map_from_odom_.inverse());
+  if (jumps != jumps_) {
+    const Pose2 delta = now * map_from_odom_.inverse();
+    if (detector_) detector_->move_memory(delta);
+    explorer_.on_map_jump(delta);
+  }
   jumps_ = jumps;
   map_from_odom_ = now;
 }
@@ -211,7 +224,10 @@ void Robot::handle_depth(const DepthImage& depth, bool auxiliary) {
   input.stamp = stamp;
   input.yaw_rate = filter_.twist().w;
   const auto stats = detector_->process(input);
-  if (!auxiliary) last_depth_stats_ = stats;
+  if (!auxiliary) {
+    last_depth_stats_ = stats;
+    last_depth_preview_ = std::make_shared<perception::DepthPreview>(detector_->depth_preview());
+  }
 }
 
 std::string Robot::health(double now) const {
@@ -272,6 +288,14 @@ void Robot::step(double now) {
   }
   const Pose2 pose = navigation_->map_from_odom() * filter_.pose();
   const std::string waiting = health(now);
+  nav::View view = navigation_->view();
+  const ExplorerAction action =
+      explorer_.update(now, pose, view.costmap.get(), navigation_->status(), waiting.empty() && have_scan_);
+  if (action.kind == ExplorerAction::SetGoal) {
+    navigation_->set_goal(action.goal, false);
+  } else if (action.kind == ExplorerAction::Cancel) {
+    navigation_->cancel();
+  }
   Twist2 command;
   double ttc = -1;
   if (waiting.empty() && have_scan_) {
@@ -282,11 +306,12 @@ void Robot::step(double now) {
   }
   devices_.chassis->command(command);
   publish(now, pose, command, waiting, ttc,
-          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(),
+          std::move(view));
 }
 
 void Robot::publish(double now, const Pose2& pose, const Twist2& command, const std::string& waiting, double ttc,
-                    double step_ms) {
+                    double step_ms, nav::View view) {
   auto s = std::make_shared<Snapshot>();
   s->stamp = now;
   s->pose = pose;
@@ -300,7 +325,6 @@ void Robot::publish(double now, const Pose2& pose, const Twist2& command, const 
   if (devices_.depth) s->devices.emplace_back("depth", devices_.depth->status());
   if (devices_.imu) s->devices.emplace_back("imu", devices_.imu->status());
   if (devices_.chassis) s->devices.emplace_back("chassis", devices_.chassis->status());
-  nav::View view = navigation_->view();
   s->costmap = std::move(view.costmap);
   s->path = std::move(view.path);
   if (have_scan_) {
@@ -308,10 +332,15 @@ void Robot::publish(double now, const Pose2& pose, const Twist2& command, const 
     for (const auto& p : last_scan_.hits) s->scan.push_back(at * p.cast<double>());
   }
   if (detector_) {
-    for (const auto& c : detector_->occupied()) s->low_obstacles.emplace_back(c.x, c.y);
+    for (const auto& c : detector_->occupied()) {
+      s->low_obstacles.emplace_back(c.x, c.y);
+      s->low_freshness.push_back(c.freshness);
+    }
   }
+  s->depth_preview = last_depth_preview_;
   s->localization = navigation_->localization();
   s->ground = last_depth_stats_.ground;
+  s->explore = explorer_.status();
   s->time_to_collision = ttc;
   s->step_ms = step_ms;
   std::lock_guard<std::mutex> lock(snapshot_mutex_);

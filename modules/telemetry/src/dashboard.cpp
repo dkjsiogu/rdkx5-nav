@@ -56,6 +56,17 @@ std::string points(const std::vector<Eigen::Vector2d>& list, std::size_t limit) 
   return out + "]";
 }
 
+std::string low_points(const std::vector<Eigen::Vector2d>& list, const std::vector<float>& freshness,
+                       std::size_t limit) {
+  std::string out = "[";
+  const std::size_t step = list.size() / limit + 1;
+  for (std::size_t i = 0; i < list.size(); i += step) {
+    const double a = i < freshness.size() ? freshness[i] : 1.0;
+    out += (i ? "," : "") + std::string("[") + number(list[i].x()) + "," + number(list[i].y()) + "," + number(a) + "]";
+  }
+  return out + "]";
+}
+
 std::string header(const std::string& request, const std::string& name) {
   std::istringstream in(request);
   std::string line;
@@ -106,7 +117,22 @@ std::string Dashboard::state_json() const {
          quote(status.detail) + "]";
   }
   j += "],\"path\":" + points(s->path, 300) + ",\"scan\":" + points(s->scan, 400) +
-       ",\"low\":" + points(s->low_obstacles, 1500) + "}";
+       ",\"low\":" + low_points(s->low_obstacles, s->low_freshness, 1500) + ",\"dboxes\":[";
+  if (s->depth_preview) {
+    const auto& boxes = s->depth_preview->boxes;
+    for (std::size_t i = 0; i < boxes.size(); ++i) {
+      const auto& b = boxes[i];
+      j += (i ? "," : "") + std::string("[") + std::to_string(b.u0) + "," + std::to_string(b.v0) + "," +
+           std::to_string(b.u1) + "," + std::to_string(b.v1) + "," + number(b.dist) + "," + number(b.height) + "," +
+           (b.drop ? "1" : "0") + "]";
+    }
+  }
+  j += "],\"auto\":{\"mode\":" + quote(runtime::name(s->explore.mode)) +
+       ",\"state\":" + quote(s->explore.state) +
+       ",\"frontiers\":" + std::to_string(s->explore.frontiers) +
+       ",\"area\":" + number(s->explore.mapped_area) +
+       ",\"zones\":" + std::to_string(s->explore.visited_zones) +
+       ",\"pts\":" + points(s->explore.frontier_centers, 16) + "}}";
   return j;
 }
 
@@ -117,6 +143,16 @@ std::string Dashboard::grid_binary() const {
   std::string out = std::to_string(g.width) + " " + std::to_string(g.height) + " " + number(g.resolution) + " " +
                     number(g.origin_x) + " " + number(g.origin_y) + "\n";
   out.append(reinterpret_cast<const char*>(g.data.data()), g.data.size());
+  return out;
+}
+
+std::string Dashboard::depth_binary() const {
+  const auto s = robot_.snapshot();
+  if (!s->depth_preview || s->depth_preview->pixels.empty()) return "";
+  const auto& d = *s->depth_preview;
+  std::string out = std::to_string(d.width) + " " + std::to_string(d.height) + " " + number(d.min_range) + " " +
+                    number(d.max_range) + "\n";
+  out.append(reinterpret_cast<const char*>(d.pixels.data()), d.pixels.size() * sizeof(std::uint16_t));
   return out;
 }
 
@@ -147,6 +183,7 @@ std::string Dashboard::handle(const std::string& request) {
     if (path == "/") return response("200 OK", "text/html; charset=utf-8", kPage);
     if (path == "/state") return response("200 OK", "application/json", state_json());
     if (path == "/grid") return response("200 OK", "application/octet-stream", grid_binary());
+    if (path == "/depth") return response("200 OK", "application/octet-stream", depth_binary());
     return text("404 Not Found", "没有这个页面");
   }
   if (method != "POST") return text("405 Method Not Allowed", "不支持");
@@ -173,6 +210,18 @@ std::string Dashboard::handle(const std::string& request) {
   if (path == "/save") {
     robot_.request_map_save(config_.map_prefix);
     return text("200 OK", "地图保存到 " + config_.map_prefix + ".yaml");
+  }
+  if (path == "/explore") {
+    robot_.set_auto_mode(runtime::AutoMode::Explore);
+    return text("200 OK", "已启动自动探索建图");
+  }
+  if (path == "/patrol") {
+    robot_.set_auto_mode(runtime::AutoMode::Patrol);
+    return text("200 OK", "已启动活地图巡航刷新");
+  }
+  if (path == "/auto_off") {
+    robot_.set_auto_mode(runtime::AutoMode::Off);
+    return text("200 OK", "已停止自动模式");
   }
   return text("404 Not Found", "没有这个操作");
 }

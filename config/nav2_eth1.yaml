@@ -1,0 +1,44 @@
+# 适配 ETH1 实机 (eth1.yaml max_linear_m_s = 0.7, max_angular_rad_s = 0.9) 的 Nav2 参数覆盖
+# 传给: ros2 launch rdk_ros2_bridge nav.launch.py config:=... extra_params:=.../config/nav2_eth1.yaml
+
+controller_server:
+  ros__parameters:
+    progress_checker:
+      required_movement_radius: 0.15
+      movement_time_allowance: 20.0
+    FollowPath:
+      desired_linear_vel: 0.35
+      lookahead_dist: 0.55
+      min_lookahead_dist: 0.32
+      max_lookahead_dist: 0.85
+      rotate_to_heading_angular_vel: 0.80
+      max_angular_accel: 1.8
+      min_approach_linear_velocity: 0.08
+      regulated_linear_scaling_min_speed: 0.14
+
+behavior_server:
+  ros__parameters:
+    max_rotational_vel: 0.80
+    min_rotational_vel: 0.25
+    rotational_acc_lim: 1.8
+
+velocity_smoother:
+  ros__parameters:
+    max_velocity: [0.40, 0.0, 0.90]
+    min_velocity: [-0.20, 0.0, -0.90]
+    max_accel: [0.7, 0.0, 1.8]
+    max_decel: [-1.0, 0.0, -2.2]
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      inflation_layer:
+        inflation_radius: 0.35
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      update_frequency: 2.0
+      publish_frequency: 2.0
+      inflation_layer:
+        inflation_radius: 0.35

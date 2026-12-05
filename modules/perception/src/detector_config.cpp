@@ -33,6 +33,7 @@ DetectorConfig load_detector_config(const Section& s) {
   d("occupied_threshold", c.occupied_threshold);
   d("forget_after", c.forget_after);
   d("keep_radius", c.keep_radius);
+  d("keep_forget_after", c.keep_forget_after);
   d("timing_sigma", c.timing_sigma);
   b("ground_fit", c.ground_fit);
   d("ground_fit_max_range", c.ground_fit_max_range);

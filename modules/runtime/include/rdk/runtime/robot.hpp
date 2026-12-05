@@ -20,6 +20,7 @@
 #include "rdk/hal/registry.hpp"
 #include "rdk/nav/navigation.hpp"
 #include "rdk/perception/detector.hpp"
+#include "rdk/runtime/explorer.hpp"
 #include "rdk/safety/safety.hpp"
 #include "rdk/scan/odometry.hpp"
 #include "rdk/scan/points.hpp"
@@ -52,8 +53,11 @@ struct Snapshot {
   std::vector<std::pair<std::string, hal::Status>> devices;
   std::shared_ptr<const Grid<std::uint8_t>> costmap;  ///< 来自导航模块, 值见 rdk/nav/navigation.hpp
   std::vector<Eigen::Vector2d> path, scan, low_obstacles;  ///< 地图系
+  std::vector<float> low_freshness;                        ///< 与 low_obstacles 对应, 0..1 淡出权重
+  std::shared_ptr<const perception::DepthPreview> depth_preview;
   nav::Localization localization;
   perception::GroundPlane ground;
+  ExploreStatus explore;
   double time_to_collision = -1;
   double step_ms = 0;
 };
@@ -86,15 +90,17 @@ class Robot {
   void set_pose(const Pose2& map_pose);
   void clear_obstacle_memory();
   void request_map_save(const std::string& prefix);
+  void set_auto_mode(AutoMode mode);
 
   std::shared_ptr<const Snapshot> snapshot() const;
 
  private:
   struct Command {
-    enum Kind { Goal, Cancel, SetPose, ClearMemory, SaveMap } kind;
+    enum Kind { Goal, Cancel, SetPose, ClearMemory, SaveMap, Auto } kind;
     Pose2 pose;
     bool heading = false;
     std::string text;
+    AutoMode auto_mode = AutoMode::Off;
   };
   void post(Command command);
   void run_commands(double now);
@@ -105,7 +111,7 @@ class Robot {
   void send_obstacles(double now);
   std::vector<Eigen::Vector2f> obstacles_in_base() const;
   void publish(double now, const Pose2& pose, const Twist2& command, const std::string& waiting, double ttc,
-               double step_ms);
+               double step_ms, nav::View view);
 
   RobotConfig config_;
   hal::Devices devices_;
@@ -116,6 +122,7 @@ class Robot {
   estimation::OdometryFilter filter_;
   scan::ScanOdometry scan_odometry_;
   std::unique_ptr<perception::Detector> detector_;
+  Explorer explorer_;
 
   BoundedQueue<LaserScan> scans_{4};
   BoundedQueue<DepthImage> depths_{2}, aux_depths_{2};
@@ -133,6 +140,7 @@ class Robot {
   double gyro_heading_ = 0, gyro_stamp_ = -1, scan_heading_ = 0;
   double last_obstacles_ = -1e9;
   perception::FrameStats last_depth_stats_;
+  std::shared_ptr<const perception::DepthPreview> last_depth_preview_;
   Pose2 map_from_odom_;
   int jumps_ = 0;
   void follow_map_jumps();

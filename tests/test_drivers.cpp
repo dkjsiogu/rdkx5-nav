@@ -115,6 +115,19 @@ TEST(Dashboard, WritesNeedHeaderAndLocalHost) {
   }
   EXPECT_TRUE(robot.snapshot()->goal.has_value());
   EXPECT_TRUE(dash.handle("GET /state HTTP/1.1\r\nHost: localhost\r\n\r\n").find("\"pose\"") != std::string::npos);
+  EXPECT_EQ(status("POST /explore HTTP/1.1\r\nHost: localhost\r\nX-RDK: 1\r\n\r\n"), std::string("200"));
+  world->advance(0.05);
+  robot.step(world->time());
+  EXPECT_TRUE(robot.snapshot()->explore.mode == rdk::runtime::AutoMode::Explore);
+  EXPECT_EQ(status("POST /patrol HTTP/1.1\r\nHost: localhost\r\nX-RDK: 1\r\n\r\n"), std::string("200"));
+  world->advance(0.05);
+  robot.step(world->time());
+  EXPECT_TRUE(robot.snapshot()->explore.mode == rdk::runtime::AutoMode::Patrol);
+  // 手动下目标自动覆盖退出自动模式
+  EXPECT_EQ(status("POST /goal?x=1&y=0 HTTP/1.1\r\nHost: localhost\r\nX-RDK: 1\r\n\r\n"), std::string("200"));
+  world->advance(0.05);
+  robot.step(world->time());
+  EXPECT_TRUE(robot.snapshot()->explore.mode == rdk::runtime::AutoMode::Off);
 }
 
 RDK_TEST_MAIN()
