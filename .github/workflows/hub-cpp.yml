@@ -1,0 +1,24 @@
+# 由 dev-build-hub 的 tools/onboard.sh 生成（2026-12-07）
+name: cpp (dev-build-hub)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: hub-cpp-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpp:
+    uses: dkjsiogu/dev-build-hub/.github/workflows/reusable-cpp.yml@v1
+    with:
+      project-path: '.'
+      build-type: 'Release'
+      apt-packages: 'libeigen3-dev'
+      cmake-args: ''
+      run-ctest: true
+      artifact-name: 'rdkx5_nav-cpp'
+    secrets: inherit
