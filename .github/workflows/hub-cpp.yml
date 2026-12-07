@@ -3,7 +3,6 @@ name: cpp (dev-build-hub)
 
 on:
   push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 
