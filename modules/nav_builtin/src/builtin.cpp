@@ -45,11 +45,17 @@ class Builtin : public nav::INavigation {
   std::string description() const override { return "自带导航 (扫描匹配建图 + A* + 纯跟踪)"; }
   bool start() override { return true; }
   void stop() override { navigator_.cancel(); }
-  std::string not_ready(double) const override { return ""; }
+  std::string not_ready(double) const override {
+    return have_scan_ && localization_->status().tracking ? "" : "扫描匹配定位不可用";
+  }
 
   void on_scan(const LaserScan& scan, const Mount& mount, const Pose2& odom) override {
     const scan::ScanPoints points = scan::scan_to_points(scan, mount, max_range_, self_radius_);
+    const bool was_tracking = localization_->status().tracking;
     const Pose2 pose = localization_->update(points, odom);
+    const bool tracking = localization_->status().tracking;
+    if (was_tracking && !tracking) navigator_.replan();
+    if (!was_tracking && tracking) last_costmap_ = -1e9;
     std::vector<Eigen::Vector2d> hits, ends;
     hits.reserve(points.hits.size());
     for (const auto& p : points.hits) hits.push_back(pose * p.cast<double>());
@@ -60,27 +66,37 @@ class Builtin : public nav::INavigation {
 
   void on_odometry(double now, const Pose2& odom, const Twist2&) override {
     odom_ = odom;
+    scan_layer_.advance(now);
     if (!have_scan_ || (costmap_ && now - last_costmap_ < 1.0 / costmap_rate_ - 1e-6)) return;
     last_costmap_ = now;
     static_layer_.set(&localization_->map().grid());
-    costmap_ = std::make_shared<planning::Costmap>(
-        builder_.build(localization_->map_from_odom() * odom_, {&static_layer_, &scan_layer_, &obstacle_layer_}));
+    const auto map_version = localization_->map_version();
+    const auto scan_version = scan_layer_.version();
+    const auto geometry = builder_.geometry(localization_->map_from_odom() * odom_, layers_);
+    if (costmap_ && map_version == map_version_ && scan_version == scan_version_ &&
+        !obstacles_changed_ && geometry.matches(costmap_->grid)) return;
+    costmap_ = std::make_shared<planning::Costmap>(builder_.build_grid(geometry, layers_));
+    map_version_ = map_version;
+    scan_version_ = scan_version;
+    obstacles_changed_ = false;
   }
 
   void set_obstacles(double, const std::vector<Eigen::Vector2d>& points, double cell_size) override {
-    obstacle_layer_.set(points, cell_size);
+    obstacles_changed_ |= obstacle_layer_.set(points, cell_size);
   }
   void set_goal(const Pose2& goal, bool use_heading) override { navigator_.set_goal(goal, use_heading); }
   void cancel() override { navigator_.cancel(); }
   void set_pose(const Pose2& map_pose, const Pose2& odom) override {
     localization_->reset_pose(map_pose, odom);
     scan_layer_.clear();
+    navigator_.replan();
+    last_costmap_ = -1e9;
   }
   void forget() override { scan_layer_.clear(); }
   bool save_map(const std::string& prefix) override { return localization_->map().save(prefix); }
 
   Twist2 update(double now) override {
-    if (!navigator_.active() || !costmap_) return {};
+    if (!navigator_.active() || !costmap_ || !not_ready(now).empty()) return {};
     return navigator_.update(now, localization_->map_from_odom() * odom_, *costmap_);
   }
   Pose2 map_from_odom() const override { return localization_->map_from_odom(); }
@@ -104,7 +120,10 @@ class Builtin : public nav::INavigation {
   planning::StaticLayer static_layer_;
   planning::ScanLayer scan_layer_;
   planning::PointLayer obstacle_layer_;
+  const std::vector<const planning::ICostLayer*> layers_{&static_layer_, &scan_layer_, &obstacle_layer_};
   std::shared_ptr<planning::Costmap> costmap_;
+  std::uint64_t map_version_ = 0, scan_version_ = 0;
+  bool obstacles_changed_ = false;
   navigation::Navigator navigator_;
   Pose2 odom_;
   bool have_scan_ = false;

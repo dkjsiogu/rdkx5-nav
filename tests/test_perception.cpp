@@ -202,6 +202,38 @@ TEST(Detector, ForgetsOnlyFarCells) {
   EXPECT_EQ(r.occupied_in(kLow), 0);
 }
 
+TEST(Detector, LowCoverageFramesStillPruneAndAgeMemory) {
+  Config c;
+  c.forget_after = 5;
+  Rec r(c);
+  const rdk::DepthImage blank{0, {10, 10, 20, 20, 5, 5}, std::vector<float>(100, 0.f)};
+  FrameInput input;
+  input.depth = &blank;
+  input.base_from_camera = r.rig.base_from_camera();
+  auto low_coverage_at = [&](double x, double stamp) {
+    input.world_from_base = synthetic::pose(x, 0, 0);
+    input.stamp = stamp;
+    return r.detector.process(input, 0.1);
+  };
+
+  for (int i = 0; i < 6; ++i) r.look(0, {kLow});
+  const int before = r.occupied_in(kLow);
+  ASSERT_GE(before, 6);
+  r.time += 2 * c.forget_after;
+  const auto low = low_coverage_at(0.9, r.time);
+  EXPECT_GT(low.sampled_pixels, 0);
+  EXPECT_EQ(low.valid_pixels, 0);
+  EXPECT_EQ(low.cells_cleared, 0);
+  EXPECT_EQ(r.occupied_in(kLow), before);
+  low_coverage_at(-1.5, r.time + 0.1);  // Beyond keep_radius, within window_radius.
+  EXPECT_EQ(r.detector.memory_size(), 0u);
+
+  for (int i = 0; i < 6; ++i) r.look(0, {kLow});
+  ASSERT_GE(r.occupied_in(kLow), 6);
+  low_coverage_at(-c.window_radius, r.time + 0.1);  // Outside the window before expiry.
+  EXPECT_EQ(r.detector.memory_size(), 0u);
+}
+
 // 闭环 / 重定位让地图系跳一下: 记忆整体搬过去, 一格不丢
 TEST(Detector, MemoryMovesWithMapJump) {
   Rec r;

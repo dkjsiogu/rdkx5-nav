@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -44,6 +45,13 @@ planning::Costmap costmap_with(const std::vector<Eigen::Vector2d>& obstacles) {
   planning::CostmapConfig c;
   c.window = 3;
   return planning::CostmapBuilder(c).build({0, 0, 0}, {&layer});
+}
+
+planning::Path straight_path(double x, double y) {
+  planning::Path path;
+  path.goal = {x, y};
+  path.points = {{0, 0}, path.goal};
+  return path;
 }
 
 }  // namespace
@@ -114,6 +122,99 @@ TEST(Map, SaveLoadRoundTrip) {
   std::remove("/tmp/rdk_test_map.pgm");
 }
 
+TEST(Map, SparseHitsMatchDenseGridAcrossScansAndGrowth) {
+  mapping::OccupancyMap map(0.5);
+  rdk::Grid<float> expected(0.5, 0, 0, 0, 0);
+  const float unknown = std::numeric_limits<float>::quiet_NaN();
+  auto compare_frame = [&](const std::vector<Eigen::Vector2f>& hits, const std::vector<Eigen::Vector2f>& ends) {
+    scan::ScanPoints points;
+    points.hits = hits;
+    points.free_ends = ends;
+    map.integrate({}, points);
+
+    Eigen::Vector2f lo = Eigen::Vector2f::Zero(), hi = lo;
+    for (const auto* ray_ends : {&hits, &ends}) {
+      for (const auto& p : *ray_ends) {
+        lo = lo.cwiseMin(p);
+        hi = hi.cwiseMax(p);
+      }
+    }
+    expected.cover(lo.x(), lo.y(), hi.x(), hi.y(), unknown);
+    rdk::Grid<std::uint8_t> mask(expected.resolution, expected.origin_x, expected.origin_y,
+                                 expected.width, expected.height, 0);
+    for (const auto& p : hits) mask.at(mask.col(p.x()), mask.row(p.y())) = 1;
+    auto bump = [](float& v, float delta) { v = std::clamp((std::isnan(v) ? 0.f : v) + delta, -4.f, 4.f); };
+    for (const auto* ray_ends : {&hits, &ends}) {
+      for (const auto& p : *ray_ends) {
+        rdk::walk_line(mask.col(0), mask.row(0), mask.col(p.x()), mask.row(p.y()), [&](int i, int j) {
+          if (!mask.at(i, j)) bump(expected.at(i, j), -0.4f);
+        });
+      }
+    }
+    for (std::size_t i = 0; i < mask.data.size(); ++i) {
+      if (mask.data[i]) bump(expected.data[i], 0.85f);
+    }
+    const auto& actual = map.grid();
+    ASSERT_TRUE(actual.width == expected.width && actual.height == expected.height);
+    EXPECT_EQ(actual.origin_x, expected.origin_x);
+    EXPECT_EQ(actual.origin_y, expected.origin_y);
+    EXPECT_TRUE(std::equal(actual.data.begin(), actual.data.end(), expected.data.begin(),
+                           [](float a, float b) { return a == b || (std::isnan(a) && std::isnan(b)); }));
+  };
+  for (int i = 0; i < 7; ++i) compare_frame({{1, 0}, {1.2f, 0}, {2, 0}}, {{4, 0}, {1, 2}});
+  compare_frame({{-7, -3}, {0, 2}}, {{4, 0}, {1, 2}});
+  compare_frame({}, {{4, 0}, {-8, -3}});
+  map.clear();
+  expected = rdk::Grid<float>(0.5, 0, 0, 0, 0);
+  compare_frame({{1, 0}}, {{2, 0}});
+}
+
+TEST(Costmap, ScanRefreshKeepsVersionAndExpiryMatchesFreshBuild) {
+  planning::ScanLayer layer(0.05, 1);
+  planning::CostmapBuilder builder({});
+  layer.update(10, {0, 0}, {{1.01, 0.01}, {2.01, 0.01}}, {{3, 0}});
+  const auto initial = builder.build({}, {&layer});
+  ASSERT_TRUE(initial.cost(1.02, 0.02) == planning::kLethal);
+  ASSERT_TRUE(initial.cost(2.02, 0.02) == planning::kLethal);
+  const auto version = layer.version();
+  layer.update(10.5, {0, 0}, {{1.01, 0.01}}, {});
+  EXPECT_EQ(layer.version(), version);
+  EXPECT_TRUE(builder.build({}, {&layer}).grid.data == initial.grid.data);
+  layer.advance(11);
+  EXPECT_EQ(layer.version(), version);
+  layer.advance(11.25);
+  EXPECT_GT(layer.version(), version);
+
+  planning::ScanLayer expected(0.05, 1);
+  expected.update(10, {0, 0}, {{1.01, 0.01}}, {});
+  EXPECT_TRUE(builder.build({}, {&layer}).grid.data == builder.build({}, {&expected}).grid.data);
+  layer.update(11.3, {0, 0}, {}, {{3, 0}});
+  EXPECT_TRUE(builder.build({}, {&layer}).grid.data == builder.build({}, {}).grid.data);
+}
+
+TEST(Costmap, ExpiredAndOutOfOrderScansCannotClearNewHits) {
+  planning::ScanLayer layer(0.05, 1);
+  planning::CostmapBuilder builder({});
+  const Eigen::Vector2d origin{0.01, 0.01}, obstacle{1.01, 0.01}, end{3.01, 0.01};
+  layer.update(10, origin, {}, {});
+  layer.update(11, origin, {obstacle}, {});
+  layer.advance(11.25);
+  const auto initial = builder.build({}, {&layer});
+  ASSERT_TRUE(initial.cost(obstacle.x(), obstacle.y()) == planning::kLethal);
+  const auto version = layer.version();
+
+  layer.update(10.125, origin, {}, {end});
+  EXPECT_EQ(layer.version(), version);
+  EXPECT_TRUE(builder.build({}, {&layer}).grid.data == initial.grid.data);
+  layer.update(10.75, origin, {end}, {});
+  EXPECT_EQ(layer.version(), version);
+  EXPECT_TRUE(builder.build({}, {&layer}).grid.data == initial.grid.data);
+
+  layer.update(11.125, origin, {}, {end});
+  EXPECT_GT(layer.version(), version);
+  EXPECT_TRUE(builder.build({}, {&layer}).grid.data == builder.build({}, {}).grid.data);
+}
+
 TEST(Planner, GoesAroundWall) {
   std::vector<Eigen::Vector2d> wall;
   for (double y = -1.0; y <= 0.4; y += 0.05) wall.emplace_back(1.0, y);
@@ -164,6 +265,46 @@ TEST(Safety, CapsSpeedKeepingTheArc) {
   EXPECT_NEAR(fast.command.w, 0.4, 1e-9);
   const auto spin = rdk::safety::limit_velocity(c, {0.0, -3.0}, {});
   EXPECT_NEAR(spin.command.w, -1.0, 1e-9);
+}
+
+TEST(Safety, RejectsNonFiniteVelocityInEitherAxis) {
+  for (const double bad : {std::numeric_limits<double>::quiet_NaN(),
+                           std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()}) {
+    for (const auto command : {rdk::Twist2{bad, 0.6}, rdk::Twist2{0.4, bad}}) {
+      const auto result = rdk::safety::limit_velocity({}, command, {{0.2f, 0}});
+      EXPECT_TRUE(result.invalid_command);
+      EXPECT_EQ(result.command.v, 0.0);
+      EXPECT_EQ(result.command.w, 0.0);
+    }
+  }
+  EXPECT_FALSE(rdk::safety::limit_velocity({}, {0.2, 0.1}, {}).invalid_command);
+}
+
+TEST(PurePursuit, CollisionPredictionUsesAcceleratedCommand) {
+  rdk::control::PursuitConfig c;
+  c.v_max = 1;
+  c.accel_v = 0.2;
+  c.horizon = 1;
+  auto controller = rdk::control::make_pure_pursuit(c);
+  const auto result = controller->follow({}, straight_path(3, 0), costmap_with({{0.5, 0}}), 0.25);
+  EXPECT_FALSE(result.blocked);
+  EXPECT_NEAR(result.command.v, 0.05, 1e-9);
+}
+
+TEST(PurePursuit, PredictsResidualForwardMotionDuringTurn) {
+  rdk::control::PursuitConfig c;
+  c.v_max = 0.6;
+  c.accel_v = 0.5;
+  c.horizon = 1;
+  auto controller = rdk::control::make_pure_pursuit(c);
+  const auto initial = controller->follow({}, straight_path(3, 0), costmap_with({}), 1.2);
+  ASSERT_TRUE(initial.command.v >= 0.59);
+  auto map = costmap_with({});
+  map.grid.at(map.grid.col(0.15), map.grid.row(0)) = planning::kLethal;
+  const auto result = controller->follow({}, straight_path(0, 3), map, 0.1);
+  EXPECT_TRUE(result.blocked);
+  EXPECT_EQ(result.command.v, 0.0);
+  EXPECT_GT(result.command.w, 0.0);
 }
 
 TEST(Navigator, OnlySucceedsWhenActuallyThere) {

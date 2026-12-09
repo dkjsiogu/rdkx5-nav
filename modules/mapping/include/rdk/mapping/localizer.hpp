@@ -42,6 +42,7 @@ struct SlamConfig {
   double window_xy = 0.15;
   double window_theta = 0.10;
   double min_inlier = 0.35;
+  int lost_after = 3;               ///< 连续匹配失效的停车阈值
   int loop_min_gap = 30;             ///< 相隔至少这么多关键帧才算闭环
   double loop_radius = 1.0;          ///< m, 加上走过路程的 loop_drift 倍
   double loop_drift = 0.04;

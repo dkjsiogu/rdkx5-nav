@@ -65,7 +65,7 @@ class PurePursuit : public ILocalController {
     cmd.v = last_.v + std::clamp(want.v - last_.v, -2 * config_.accel_v * dt, config_.accel_v * dt);
     cmd.w = last_.w + std::clamp(want.w - last_.w, -config_.accel_w * dt, config_.accel_w * dt);
 
-    if (cmd.v > 0.01 && will_collide(pose, want, map, std::min(config_.horizon, to_goal / std::max(want.v, 0.05)))) {
+    if (cmd.v > 0.01 && will_collide(pose, cmd, map, std::min(config_.horizon, to_goal / std::max(cmd.v, 0.05)))) {
       out.blocked = true;
       cmd.v = 0;
     }

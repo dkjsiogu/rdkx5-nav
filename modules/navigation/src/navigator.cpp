@@ -47,6 +47,12 @@ void Navigator::cancel() {
   enter(State::Idle, "已取消");
 }
 
+void Navigator::replan() {
+  if (!active()) return;
+  set_goal(*goal_, use_heading_);
+  last_update_ = -1;
+}
+
 bool Navigator::active() const { return status_.active(); }
 
 void Navigator::enter(State state, const std::string& detail) {

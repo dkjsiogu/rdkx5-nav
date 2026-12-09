@@ -38,6 +38,7 @@ class Navigator {
             std::unique_ptr<control::ILocalController> controller);
 
   void set_goal(const Pose2& goal, bool use_heading);
+  void replan();
   void cancel();
   bool active() const;
   Twist2 update(double now, const Pose2& pose, const planning::Costmap& map);

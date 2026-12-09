@@ -33,6 +33,7 @@ struct Options {
   std::vector<std::string> overrides;
   double timeout = 120, kill_depth = -1;
   bool goal_set = false, quiet = false;
+  bool blank_depth = false, expect_depth_unavailable = false;
   double goal_x = 0, goal_y = 0;
 };
 
@@ -135,6 +136,8 @@ int run(const Options& o) {
   double next_control = begin, next_record = begin, goal_time = -1, done_time = -1;
   double waypoint_time = -1;
   double killed_at = -1, last_motion = -1, travelled_after = 0, max_error = 0, max_drift = 0, end_error = 0;
+  double zero_since = -1, distance_before_fault = 0;
+  bool moving_before_fault = false, held_stop = true;
   double step_sum = 0, step_max = 0, path_length = 0;
   long steps = 0;
   std::vector<Pose2> truth;
@@ -164,9 +167,19 @@ int run(const Options& o) {
     waiting = s->waiting;
     const Pose2 here = world->truth();
     path_length += previous.distance(here);
+    const bool zero = s->command.v == 0 && s->command.w == 0;
+    const bool depth_unavailable = waiting == "深度相机没有有效数据";
+    if (o.expect_depth_unavailable) {
+      held_stop &= zero && path_length == 0 && (goal_time < 0 || depth_unavailable);
+    }
     if (killed_at >= 0) {
       travelled_after += previous.distance(here);
       if (std::abs(world->truth_speed()) > 0.02) last_motion = now - killed_at;
+      if (!zero) zero_since = -1;
+      else if (zero_since < 0) zero_since = now;
+      if (now - killed_at >= robot.config().depth_timeout + period - 1e-6) {
+        held_stop &= zero && (o.blank_depth ? depth_unavailable : waiting == "深度相机没有数据");
+      }
     }
     previous = here;
     if (goal_time >= 0 && s->costmap) {
@@ -198,7 +211,10 @@ int run(const Options& o) {
       truth.push_back(here);
     }
     if (o.kill_depth >= 0 && killed_at < 0 && goal_time >= 0 && now - goal_time >= o.kill_depth) {
-      world->fail_depth();
+      moving_before_fault = path_length > 0.05 && !zero && waiting.empty() && std::abs(world->truth_speed()) > 0.02;
+      distance_before_fault = path_length;
+      if (o.blank_depth) world->blank_depth();
+      else world->fail_depth();
       killed_at = now;
     }
     if (killed_at >= 0) {
@@ -247,7 +263,10 @@ int run(const Options& o) {
     << quantile(0.99) << "}";
   j << ", \"step_ms_mean\": " << (steps ? step_sum / steps : 0) << ", \"step_ms_max\": " << step_max;
   if (killed_at >= 0) {
-    j << ", \"fault_last_motion_s\": " << std::max(0.0, last_motion) << ", \"fault_distance_m\": " << travelled_after
+    j << ", \"fault_moving_before\": " << (moving_before_fault ? "true" : "false")
+      << ", \"fault_distance_before_m\": " << distance_before_fault
+      << ", \"fault_zero_s\": " << (zero_since < 0 ? -1 : zero_since - killed_at)
+      << ", \"fault_last_motion_s\": " << std::max(0.0, last_motion) << ", \"fault_distance_m\": " << travelled_after
       << ", \"fault_waiting\": \"" << waiting << "\"";
   }
   j << ", \"sim_seconds\": " << world->time() - begin << "}";
@@ -258,7 +277,13 @@ int run(const Options& o) {
   for (const auto& key : config.unused()) {
     if (key.rfind("box.", 0) != 0) RDK_DEBUG("config", "没用到的配置项: %s", key.c_str());
   }
-  if (killed_at >= 0) return (last_motion < 2.0 && collisions.empty()) ? 0 : 3;
+  if (o.kill_depth >= 0) {
+    const bool stopped_in_time = zero_since >= 0 && zero_since - killed_at <= robot.config().depth_timeout + period + 1e-6;
+    const bool observed = killed_at >= 0 && world->time() - killed_at >= 6;
+    return (moving_before_fault && stopped_in_time && held_stop && observed && last_motion < 2.0 && collisions.empty())
+               ? 0 : 3;
+  }
+  if (o.expect_depth_unavailable) return goal_time >= 0 && held_stop && collisions.empty() ? 0 : 3;
   if (!reached) return 3;
   return collisions.empty() ? 0 : 2;
 }
@@ -282,7 +307,10 @@ int main(int argc, char** argv) {
         o.goal_x = std::stod(next());
         o.goal_y = std::stod(next());
         o.goal_set = true;
-      } else if (a == "--kill-depth-after") o.kill_depth = std::stod(next());
+      } else if (a == "--kill-depth-after" || a == "--zero-depth-after") {
+        o.kill_depth = std::stod(next());
+        o.blank_depth = a == "--zero-depth-after";
+      } else if (a == "--expect-depth-unavailable") o.expect_depth_unavailable = true;
       else if (a == "--timeout") o.timeout = std::stod(next());
       else if (a == "--png") o.png = next();
       else if (a == "--json") o.json = next();

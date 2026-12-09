@@ -28,4 +28,9 @@ if(RDK_BUILD_APPS)
            COMMAND rdk_sim_run ${PROJECT_SOURCE_DIR}/config/sim/mixed.ini --quiet --set sim.wheel_odometry=false)
   add_test(NAME scenario_depth_failure
            COMMAND rdk_sim_run ${PROJECT_SOURCE_DIR}/config/sim/low_box.ini --quiet --kill-depth-after 5)
+  add_test(NAME scenario_depth_zero_failure
+           COMMAND rdk_sim_run ${PROJECT_SOURCE_DIR}/config/sim/low_box.ini --quiet --zero-depth-after 5)
+  add_test(NAME scenario_depth_zero_from_start
+           COMMAND rdk_sim_run ${PROJECT_SOURCE_DIR}/config/sim/low_box.ini --quiet
+                   --set sim.depth_dropout=1 --expect-depth-unavailable --timeout 4)
 endif()

@@ -3,8 +3,10 @@
 // 代价地图: 若干 "层" 各自标出哪里有东西, 最后统一按车半径膨胀。
 // 新增一种障碍来源 (超声、防撞条、禁行区……) 就写一个 ICostLayer, 规划和控制不用改。
 
+#include <array>
 #include <cstdint>
-#include <memory>
+#include <limits>
+#include <optional>
 #include <vector>
 
 #include <Eigen/Core>
@@ -68,25 +70,30 @@ class ScanLayer : public ICostLayer {
   explicit ScanLayer(double resolution = 0.05, double persistence = 3.0)
       : stamps_(resolution, 0, 0, 0, 0), persistence_(persistence) {}
   /// 地图系: 射线起点, 打到的点, 超量程射线终点
-  void update(double now, const Eigen::Vector2d& origin, const std::vector<Eigen::Vector2d>& hits,
+  void update(double stamp, const Eigen::Vector2d& origin, const std::vector<Eigen::Vector2d>& hits,
               const std::vector<Eigen::Vector2d>& free_ends);
-  void clear() { stamps_ = Grid<float>(stamps_.resolution, 0, 0, 0, 0); }
+  void advance(double now);
+  void clear();
+  std::uint64_t version() const { return version_; }
   bool bounds(double& x0, double& y0, double& x1, double& y1) const override;
   void mark(Grid<std::uint8_t>& lethal, Grid<std::uint8_t>& known) const override;
 
  private:
   Grid<float> stamps_;  ///< 最后一次打到的时间 (相对 t0_), < 0 = 无
   double persistence_;
-  double t0_ = -1, now_ = 0;
+  double t0_ = 0;
+  double now_ = -std::numeric_limits<double>::infinity();
+  double last_scan_stamp_ = -std::numeric_limits<double>::infinity();
+  float earliest_ = std::numeric_limits<float>::infinity();
+  std::uint64_t version_ = 0;
+  mutable std::uint64_t bounds_version_ = 0;
+  mutable std::optional<std::array<double, 4>> bounds_;
 };
 
 /// 点层: 别的模块给的障碍格中心 (例如低矮障碍记忆), 每个周期整组替换
 class PointLayer : public ICostLayer {
  public:
-  void set(std::vector<Eigen::Vector2d> points, double size) {
-    points_ = std::move(points);
-    size_ = size;
-  }
+  bool set(const std::vector<Eigen::Vector2d>& points, double size);
   bool bounds(double& x0, double& y0, double& x1, double& y1) const override;
   void mark(Grid<std::uint8_t>& lethal, Grid<std::uint8_t>& known) const override;
 
@@ -95,12 +102,22 @@ class PointLayer : public ICostLayer {
   double size_ = 0.05;
 };
 
+struct CostmapGeometry {
+  double x, y;
+  int width, height;
+  bool matches(const Grid<std::uint8_t>& grid) const {
+    return x == grid.origin_x && y == grid.origin_y && width == grid.width && height == grid.height;
+  }
+};
+
 class CostmapBuilder {
  public:
   explicit CostmapBuilder(const CostmapConfig& config) : config_(config) {}
   const CostmapConfig& config() const { return config_; }
   /// layers 里的指针在调用期间有效即可
   Costmap build(const Pose2& robot, const std::vector<const ICostLayer*>& layers) const;
+  CostmapGeometry geometry(const Pose2& robot, const std::vector<const ICostLayer*>& layers) const;
+  Costmap build_grid(const CostmapGeometry& geometry, const std::vector<const ICostLayer*>& layers) const;
 
  private:
   CostmapConfig config_;

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <vector>
 
 #include "rdk/common/log.hpp"
@@ -22,8 +23,8 @@ class Slam : public ILocalization {
   Pose2 update(const ScanPoints& scan, const Pose2& odom) override {
     continue_rebuild();
     if (poses_.empty()) {
+      if (scan.hits.empty()) return correction_ * odom;
       add_keyframe(scan, correction_ * odom, 0);
-      tracking_ = true;
       return poses_.back();
     }
     const Pose2 predicted = correction_ * odom;
@@ -33,14 +34,16 @@ class Slam : public ILocalization {
     o.prior_sigma = Eigen::Vector3d(0.08, 0.08, 0.04);
     const MatchResult m = match_scan(submap_, scan.hits, predicted, o);
     score_ = m.inlier;
-    tracking_ = m.valid() && m.inlier >= config_.min_inlier;
-    const Pose2 pose = tracking_ ? m.pose : predicted;
+    const bool matched = m.valid() && m.inlier >= config_.min_inlier;
+    if (matched) misses_ = 0;
+    else if (misses_ < config_.lost_after) ++misses_;
+    const Pose2 pose = matched ? m.pose : predicted;
     correction_ = pose * odom.inverse();
 
     const Pose2& last = poses_.back();
     const double moved = last.distance(pose);
     const bool turned = std::abs(wrap_angle(pose.theta - last.theta)) > config_.keyframe_angle;
-    if (tracking_ && (moved > config_.keyframe_distance || turned)) {
+    if (matched && (moved > config_.keyframe_distance || turned)) {
       add_keyframe(scan, pose, moved);
       if (close_loop()) correction_ = poses_.back() * odom.inverse();
       return poses_.back();
@@ -52,7 +55,7 @@ class Slam : public ILocalization {
   const OccupancyMap& map() const override { return map_; }
   std::uint64_t map_version() const override { return version_; }
   PoseStatus status() const override {
-    return {tracking_, score_, static_cast<int>(poses_.size()), loops_, jumps_};
+    return {!poses_.empty() && misses_ < config_.lost_after, score_, static_cast<int>(poses_.size()), loops_, jumps_};
   }
   void reset_pose(const Pose2& map_pose, const Pose2& odom) override {
     correction_ = map_pose * odom.inverse();
@@ -127,8 +130,9 @@ class Slam : public ILocalization {
       rebuilt_.integrate(poses_[rebuild_at_], frames_[rebuild_at_].scan);
     }
     if (rebuild_at_ >= poses_.size()) {
-      map_ = std::move(rebuilt_);
-      rebuilt_ = OccupancyMap(config_.resolution);
+      // 两张图各自复用建图时的命中掩码。
+      std::swap(map_.mutable_grid(), rebuilt_.mutable_grid());
+      rebuilt_.clear();
       rebuilding_ = false;
       ++version_;
     }
@@ -144,7 +148,7 @@ class Slam : public ILocalization {
   LikelihoodField submap_;
   Pose2 correction_;
   std::uint64_t version_ = 0;
-  bool tracking_ = false;
+  int misses_ = 0;
   double score_ = 0;
   int loops_ = 0, jumps_ = 0, last_loop_ = -1000;
 };
@@ -161,6 +165,7 @@ SlamConfig load_slam_config(const Section& s) {
   c.window_xy = s.num("window_xy", c.window_xy);
   c.window_theta = s.num("window_theta", c.window_theta);
   c.min_inlier = s.num("min_inlier", c.min_inlier);
+  c.lost_after = s.integer("lost_after", c.lost_after);
   c.loop_min_gap = s.integer("loop_min_gap", c.loop_min_gap);
   c.loop_radius = s.num("loop_radius", c.loop_radius);
   c.loop_drift = s.num("loop_drift", c.loop_drift);

@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 #include <string>
+#include <vector>
 
 #include "rdk/common/grid.hpp"
 #include "rdk/mapping/scan_types.hpp"
@@ -31,6 +33,8 @@ class OccupancyMap {
 
  private:
   Grid<float> grid_;
+  std::vector<std::uint8_t> hit_mask_;
+  std::vector<std::size_t> hit_cells_;
 };
 
 }  // namespace rdk::mapping

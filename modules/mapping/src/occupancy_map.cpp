@@ -40,21 +40,28 @@ void OccupancyMap::integrate(const Pose2& pose, const ScanPoints& scan) {
 
   const int oi = grid_.col(origin.x()), oj = grid_.row(origin.y());
   // 同一帧里先把终点格记下来, 免得相邻射线把刚打到的格子又擦掉
-  std::vector<std::uint8_t> hit_mask(grid_.data.size(), 0);
+  hit_mask_.resize(grid_.data.size(), 0);
+  hit_cells_.reserve(hits.size());
   for (const auto& q : hits) {
     const int i = grid_.col(q.x()), j = grid_.row(q.y());
-    if (grid_.inside(i, j)) hit_mask[static_cast<std::size_t>(j) * grid_.width + i] = 1;
+    if (!grid_.inside(i, j)) continue;
+    const std::size_t k = static_cast<std::size_t>(j) * grid_.width + i;
+    if (hit_mask_[k]) continue;
+    hit_cells_.push_back(k);
+    hit_mask_[k] = 1;
   }
   auto trace = [&](const Eigen::Vector2d& q) {
     walk_line(oi, oj, grid_.col(q.x()), grid_.row(q.y()), [&](int i, int j) {
-      if (grid_.inside(i, j) && !hit_mask[static_cast<std::size_t>(j) * grid_.width + i]) bump(grid_.at(i, j), kMiss);
+      if (grid_.inside(i, j) && !hit_mask_[static_cast<std::size_t>(j) * grid_.width + i]) bump(grid_.at(i, j), kMiss);
     });
   };
   for (const auto& q : hits) trace(q);
   for (const auto& q : ends) trace(q);
-  for (std::size_t k = 0; k < hit_mask.size(); ++k) {
-    if (hit_mask[k]) bump(grid_.data[k], kHit);
+  for (const std::size_t k : hit_cells_) {
+    bump(grid_.data[k], kHit);
+    hit_mask_[k] = 0;
   }
+  hit_cells_.clear();
 }
 
 bool OccupancyMap::save(const std::string& prefix) const {
