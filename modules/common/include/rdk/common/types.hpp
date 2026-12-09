@@ -48,6 +48,7 @@ struct Pose2 {
 /// 差速底盘的速度: v 前向 (m/s), w 偏航角速度 (rad/s)
 struct Twist2 {
   double v = 0, w = 0;
+  bool finite() const { return std::isfinite(v) && std::isfinite(w); }
 };
 
 /// 传感器在车上的安装位姿 (相对 base)。顺序: 先偏航, 再俯仰 (正 = 低头), 再横滚。
@@ -89,7 +90,10 @@ struct CameraModel {
   int width = 0;
   int height = 0;
   double fx = 0, fy = 0, cx = 0, cy = 0;
-  bool valid() const { return width > 0 && height > 0 && fx > 0 && fy > 0; }
+  bool valid() const {
+    return width > 0 && height > 0 && fx > 0 && fy > 0 &&
+           std::isfinite(fx) && std::isfinite(fy) && std::isfinite(cx) && std::isfinite(cy);
+  }
 };
 
 /// 深度图, 单位米, 按行存放; <= 0 = 测不到

@@ -95,7 +95,7 @@ bool Detector::seen_through(const Cell& cell, double x, double y, const FrameInp
   return low_visible >= 3;
 }
 
-FrameStats Detector::process(const FrameInput& input) {
+FrameStats Detector::process(const FrameInput& input, double min_valid_fraction) {
   FrameStats stats;
   free_cells_.clear();
   live_points_.clear();
@@ -115,7 +115,7 @@ FrameStats Detector::process(const FrameInput& input) {
     for (int u = step / 2; u < cam.width; u += step) {
       ++stats.sampled_pixels;
       const float z = frame.at(u, v);
-      if (!(z >= config_.min_range && z <= config_.max_range)) continue;
+      if (!(z > 0 && z >= config_.min_range && z <= config_.max_range && std::isfinite(z))) continue;
       const Eigen::Vector3f ray(static_cast<float>((u - cam.cx) / cam.fx), static_cast<float>((v - cam.cy) / cam.fy),
                                 1.f);
       Sample s;
@@ -127,6 +127,23 @@ FrameStats Detector::process(const FrameInput& input) {
     }
   }
   stats.valid_pixels = static_cast<int>(samples.size());
+  const Eigen::Vector3d robot = input.world_from_base.translation();
+  const auto discard = [&](const Cell& cell, double distance) {
+    const bool stale = input.stamp - cell.last_hit > config_.forget_after && distance > config_.keep_radius;
+    return cell.log_odds <= 0 || distance > config_.window_radius || stale;
+  };
+  if (stats.valid_pixels == 0 || stats.valid_pixels < min_valid_fraction * stats.sampled_pixels) {
+    for (auto it = cells_.begin(); it != cells_.end();) {
+      double x = 0, y = 0;
+      center(it->first, x, y);
+      if (discard(it->second, std::hypot(x - robot.x(), y - robot.y()))) {
+        it = cells_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    return stats;
+  }
 
   const NoiseModel& noise = config_.noise;
   GroundPlane ground;
@@ -192,7 +209,6 @@ FrameStats Detector::process(const FrameInput& input) {
     }
   }
 
-  const Eigen::Vector3d robot = input.world_from_base.translation();
   for (const auto& [k, t] : tallies) {
     const int need = min_support(cam, t.range);
     const bool obstacle = t.obstacle >= need;
@@ -241,8 +257,7 @@ FrameStats Detector::process(const FrameInput& input) {
         }
       }
     }
-    const bool stale = input.stamp - cell.last_hit > config_.forget_after && distance > config_.keep_radius;
-    if (cell.log_odds <= 0 || distance > config_.window_radius || stale) {
+    if (discard(cell, distance)) {
       it = cells_.erase(it);
     } else {
       ++it;

@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 
 namespace rdk::drivers {
@@ -70,19 +71,26 @@ int SerialPort::read(void* buffer, std::size_t size, int timeout_ms) {
 
 bool SerialPort::write(const void* data, std::size_t size) {
   if (fd_ < 0) return false;
+  using Clock = std::chrono::steady_clock;
+  using namespace std::chrono_literals;
+  const auto deadline = Clock::now() + 50ms;
   const auto* p = static_cast<const char*>(data);
   while (size > 0) {
+    if (Clock::now() >= deadline) return false;
     const ssize_t n = ::write(fd_, p, size);
-    if (n < 0) {
-      if (errno == EAGAIN || errno == EINTR) {
-        pollfd w{fd_, POLLOUT, 0};
-        if (::poll(&w, 1, 50) <= 0) return false;
-        continue;
-      }
-      return false;
+    if (n > 0) {
+      p += n;
+      size -= static_cast<std::size_t>(n);
+      continue;
     }
-    p += n;
-    size -= static_cast<std::size_t>(n);
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) return false;
+    const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+    if (remaining <= 0ms) return false;
+    pollfd w{fd_, POLLOUT, 0};
+    const int ready = ::poll(&w, 1, static_cast<int>(remaining.count()));
+    if (ready < 0 && errno == EINTR) continue;
+    if (ready <= 0 || (w.revents & (POLLERR | POLLHUP | POLLNVAL))) return false;
   }
   return true;
 }

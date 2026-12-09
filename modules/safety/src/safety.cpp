@@ -18,6 +18,7 @@ SafetyConfig load_safety_config(const Section& s) {
 
 SafetyResult limit_velocity(const SafetyConfig& config, const Twist2& wanted,
                             const std::vector<Eigen::Vector2f>& obstacles) {
+  if (!wanted.finite()) return {{}, -1, true};
   // 超限时 v 和 w 按同一比例缩, 走的还是同一条弧线
   double cap = 1.0;
   if (std::abs(wanted.v) > config.v_max) cap = config.v_max / std::abs(wanted.v);

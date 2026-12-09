@@ -94,21 +94,49 @@ void World::command(const Twist2& velocity) {
   command_time_ = time_;
 }
 
+template <typename T>
+void World::replace_sink(std::shared_ptr<Delivery<T>>& slot, hal::Sink<T> sink) {
+  auto next = sink ? std::make_shared<Delivery<T>>(std::move(sink)) : nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    slot.swap(next);
+  }
+  if (next) next->gate.close();
+}
+
 void World::set_lidar_sink(hal::Sink<LaserScan> sink) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  lidar_sink_ = std::move(sink);
+  replace_sink(lidar_sink_, std::move(sink));
 }
 void World::set_depth_sink(hal::Sink<DepthImage> sink) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  depth_sink_ = std::move(sink);
+  replace_sink(depth_sink_, std::move(sink));
 }
 void World::set_imu_sink(hal::Sink<ImuSample> sink) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  imu_sink_ = std::move(sink);
+  replace_sink(imu_sink_, std::move(sink));
 }
 void World::set_wheel_sink(hal::Sink<WheelOdometry> sink) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  wheel_sink_ = std::move(sink);
+  replace_sink(wheel_sink_, std::move(sink));
+}
+
+void World::stop_chassis(std::function<void()> on_stopped) {
+  std::shared_ptr<Delivery<WheelOdometry>> wheel;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    wheel = wheel_sink_;
+  }
+  auto stop = [this, expected = wheel.get(), on_stopped = std::move(on_stopped)] {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (wheel_sink_.get() == expected) {
+      wheel_sink_.reset();
+      command_ = {};
+      command_time_ = time_;
+    }
+    on_stopped();
+  };
+  if (wheel) {
+    wheel->gate.close(std::move(stop));
+  } else {
+    stop();
+  }
 }
 
 const Box* World::collision(double x, double y) const {
@@ -196,6 +224,7 @@ DepthImage World::render_depth() {
   real.pitch += pitch_error_ - pitch_per_accel_ * accel_;
   const Eigen::Isometry3d t = pose_.to3d() * optical_from_mount(real);
   image.depth.assign(static_cast<std::size_t>(k.width) * k.height, 0.f);
+  if (depth_blank_) return image;
   std::uniform_real_distribution<double> uniform(0, 1);
   for (int v = 0; v < k.height; ++v) {
     for (int u = 0; u < k.width; ++u) {
@@ -218,11 +247,10 @@ void World::advance(double dt) {
     DepthImage depth;
     ImuSample imu;
     WheelOdometry wheel;
-    bool have_scan = false, have_depth = false, have_imu = false, have_wheel = false;
-    hal::Sink<LaserScan> lidar_sink;
-    hal::Sink<DepthImage> depth_sink;
-    hal::Sink<ImuSample> imu_sink;
-    hal::Sink<WheelOdometry> wheel_sink;
+    std::shared_ptr<Delivery<LaserScan>> lidar_sink;
+    std::shared_ptr<Delivery<DepthImage>> depth_sink;
+    std::shared_ptr<Delivery<ImuSample>> imu_sink;
+    std::shared_ptr<Delivery<WheelOdometry>> wheel_sink;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       integrate(h);
@@ -233,7 +261,6 @@ void World::advance(double dt) {
         imu.stamp = time_;
         imu.gyro = to_imu * Eigen::Vector3d(0.004 * gauss(), 0.004 * gauss(), velocity_.w + gyro_bias_ + 0.004 * gauss());
         imu.accel = to_imu * Eigen::Vector3d(accel_ + 0.05 * gauss(), velocity_.v * velocity_.w, 9.81 + 0.05 * gauss());
-        have_imu = true;
         imu_sink = imu_sink_;
       }
       if (wheel_sink_ && has_odometry_ && time_ >= next_wheel_) {
@@ -241,28 +268,25 @@ void World::advance(double dt) {
         wheel.stamp = time_;
         wheel.twist.v = velocity_.v * (1 + odom_scale_) + (velocity_.v != 0 ? 0.003 * gauss() : 0);
         wheel.twist.w = velocity_.w * (1 + odom_scale_) + (velocity_.w != 0 ? 0.01 * gauss() : 0);
-        have_wheel = true;
         wheel_sink = wheel_sink_;
       }
       if (lidar_sink_ && time_ >= next_lidar_) {
         next_lidar_ += lidar_period_;
         scan = render_scan();
-        have_scan = true;
         lidar_sink = lidar_sink_;
       }
       if (depth_sink_ && time_ >= next_depth_) {
         next_depth_ += depth_period_;
         if (!depth_failed_) {
           depth = render_depth();
-          have_depth = true;
           depth_sink = depth_sink_;
         }
       }
     }
-    if (have_imu) imu_sink(std::move(imu));
-    if (have_wheel) wheel_sink(std::move(wheel));
-    if (have_scan) lidar_sink(std::move(scan));
-    if (have_depth) depth_sink(std::move(depth));
+    if (imu_sink) imu_sink->send(std::move(imu));
+    if (wheel_sink) wheel_sink->send(std::move(wheel));
+    if (lidar_sink) lidar_sink->send(std::move(scan));
+    if (depth_sink) depth_sink->send(std::move(depth));
   }
 }
 

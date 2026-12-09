@@ -15,7 +15,7 @@ cd "$root"
 logs="$root/build/ros2-test-log"
 mkdir -p "$logs"
 MAKEFLAGS=-j3 colcon --log-base build/ros2-log build --base-paths adapters/ros2 --build-base build/ros2 \
-  --install-base build/ros2-install --cmake-args -DCMAKE_BUILD_TYPE=Release >"$logs/build.log" 2>&1 ||
+  --install-base build/ros2-install --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON >"$logs/build.log" 2>&1 ||
   { tail -40 "$logs/build.log"; exit 1; }
 grep -iE "warning" "$logs/build.log" | head -5 || true
 source build/ros2-install/setup.bash
@@ -102,6 +102,7 @@ check_case() {
 }
 
 run_check_group() {
+  ctest --test-dir "$root/build/ros2/rdk_ros2_bridge" -R '^test_ros2_drivers$' --no-tests=error --output-on-failure || failed=1
   python3 $here/fake_ros_sensors.py config/sim/mixed.ini 45 >"$logs/check.fake.log" 2>&1 &
   local fake=$!
   sleep 2

@@ -11,6 +11,13 @@ namespace {
 
 Mount mount_if(const Config& config, const std::string& section) { return hal::read_mount(config, section); }
 
+template <typename Inputs, typename Sample>
+auto enqueue(const std::shared_ptr<Inputs>& inputs, BoundedQueue<Sample> Inputs::* queue) {
+  return [generation = std::weak_ptr<Inputs>(inputs), queue](Sample&& sample) {
+    if (const auto inputs = generation.lock()) (inputs.get()->*queue).push(std::move(sample));
+  };
+}
+
 }  // namespace
 
 RobotConfig load_robot_config(const Config& config) {
@@ -27,6 +34,7 @@ RobotConfig load_robot_config(const Config& config) {
   c.depth_time_offset = s.num("depth_time_offset", c.depth_time_offset);
   c.lidar_timeout = s.num("lidar_timeout", c.lidar_timeout);
   c.depth_timeout = s.num("depth_timeout", c.depth_timeout);
+  c.depth_min_valid_fraction = s.num("depth_min_valid_fraction", c.depth_min_valid_fraction);
   c.odometry_timeout = s.num("odometry_timeout", c.odometry_timeout);
   return c;
 }
@@ -56,6 +64,9 @@ Robot::Robot(const Config& config, hal::Devices devices, std::unique_ptr<nav::IN
 Robot::~Robot() { stop(); }
 
 bool Robot::start() {
+  if (inputs_) return false;
+  inputs_ = std::make_shared<Inputs>();
+  last_depth_received_ = last_valid_depth_ = -1e9;
   bool ok = navigation_->start();
   RDK_INFO("robot", "导航模块: %s", navigation_->description().c_str());
   auto report = [&ok](const char* what, bool started, hal::IDevice& device) {
@@ -67,16 +78,16 @@ bool Robot::start() {
     }
   };
   if (devices_.imu) {
-    report("IMU", devices_.imu->start([this](ImuSample&& m) { imu_.push(std::move(m)); }), *devices_.imu);
+    report("IMU", devices_.imu->start(enqueue(inputs_, &Inputs::imu)), *devices_.imu);
   }
-  report("底盘", devices_.chassis->start([this](WheelOdometry&& m) { wheel_.push(std::move(m)); }),
+  report("底盘", devices_.chassis->start(enqueue(inputs_, &Inputs::wheel)),
          *devices_.chassis);
-  report("雷达", devices_.lidar->start([this](LaserScan&& m) { scans_.push(std::move(m)); }), *devices_.lidar);
+  report("雷达", devices_.lidar->start(enqueue(inputs_, &Inputs::scans)), *devices_.lidar);
   if (devices_.depth) {
-    report("深度相机", devices_.depth->start([this](DepthImage&& m) { depths_.push(std::move(m)); }), *devices_.depth);
+    report("深度相机", devices_.depth->start(enqueue(inputs_, &Inputs::depths)), *devices_.depth);
   }
   if (devices_.depth_aux) {
-    report("补充深度", devices_.depth_aux->start([this](DepthImage&& m) { aux_depths_.push(std::move(m)); }),
+    report("补充深度", devices_.depth_aux->start(enqueue(inputs_, &Inputs::aux_depths)),
            *devices_.depth_aux);
   }
   if (!devices_.chassis->has_odometry()) RDK_WARN("robot", "底盘没有里程计: 用激光里程计");
@@ -84,8 +95,15 @@ bool Robot::start() {
 }
 
 void Robot::stop() {
-  if (devices_.chassis) devices_.chassis->command({});
-  if (navigation_) navigation_->stop();
+  if (!inputs_) return;
+  if (stepping_) {
+    stop_requested_ = true;
+    return;
+  }
+  stop_requested_ = false;
+  inputs_.reset();
+  devices_.chassis->command({});
+  navigation_->stop();
   if (devices_.lidar) devices_.lidar->stop();
   if (devices_.depth) devices_.depth->stop();
   if (devices_.depth_aux) devices_.depth_aux->stop();
@@ -193,13 +211,14 @@ void Robot::follow_map_jumps() {
   map_from_odom_ = now;
 }
 
-void Robot::handle_depth(const DepthImage& depth, bool auxiliary) {
+void Robot::handle_depth(const DepthImage& depth, bool auxiliary, double now) {
   if (!auxiliary) {
     if (observer_) observer_->on_depth(depth);
-    last_depth_ = std::max(last_depth_, depth.stamp);
+    last_depth_received_ = now;
   }
   if (!detector_) return;
   const double stamp = depth.stamp + config_.depth_time_offset;
+  if (!std::isfinite(stamp)) return;
   const auto odom = filter_.pose_at(stamp);
   if (!odom) return;
   perception::FrameInput input;
@@ -210,17 +229,26 @@ void Robot::handle_depth(const DepthImage& depth, bool auxiliary) {
   input.world_from_base = (navigation_->map_from_odom() * *odom).to3d();
   input.stamp = stamp;
   input.yaw_rate = filter_.twist().w;
-  const auto stats = detector_->process(input);
-  if (!auxiliary) last_depth_stats_ = stats;
+  const double min_fraction = auxiliary ? 0 : config_.depth_min_valid_fraction;
+  const auto stats = detector_->process(input, min_fraction);
+  if (!auxiliary) {
+    last_depth_stats_ = stats;
+    if (stats.valid_pixels > 0 && stats.valid_pixels >= min_fraction * stats.sampled_pixels) {
+      last_valid_depth_ = std::max(last_valid_depth_, depth.stamp);
+    }
+  }
 }
 
 std::string Robot::health(double now) const {
   if (!filter_.initialized()) return "等待里程计数据";
   if (now - last_lidar_ > config_.lidar_timeout) return "雷达没有数据";
-  if (detector_ && now - last_depth_ > config_.depth_timeout) return "深度相机没有数据";
+  if (detector_ && now - last_valid_depth_ > config_.depth_timeout) {
+    return now - last_depth_received_ > config_.depth_timeout ? "深度相机没有数据" : "深度相机没有有效数据";
+  }
   if (devices_.imu && now - last_imu_ > config_.odometry_timeout) return "IMU 没有数据";
   if (devices_.chassis->has_odometry() && now - last_wheel_ > config_.odometry_timeout) return "底盘里程计没有数据";
-  if (devices_.chassis->status().health == hal::Health::Failed) return "底盘故障: " + devices_.chassis->status().detail;
+  const auto chassis = devices_.chassis->status();
+  if (chassis.health == hal::Health::Failed) return "底盘故障: " + chassis.detail;
   return navigation_->not_ready(now);
 }
 
@@ -250,19 +278,35 @@ std::vector<Eigen::Vector2f> Robot::obstacles_in_base() const {
 }
 
 void Robot::step(double now) {
+  if (!inputs_ || stepping_) return;
+  stepping_ = true;
+  auto finish = [this] {
+    stepping_ = false;
+    if (stop_requested_) stop();
+  };
+  try {
+    step_once(now);
+  } catch (...) {
+    finish();
+    throw;
+  }
+  finish();
+}
+
+void Robot::step_once(double now) {
   const auto started = std::chrono::steady_clock::now();
   run_commands(now);
-  feed_odometry(imu_.drain(), wheel_.drain());
-  auto scans = scans_.drain();
+  feed_odometry(inputs_->imu.drain(), inputs_->wheel.drain());
+  auto scans = inputs_->scans.drain();
   if (!devices_.chassis->has_odometry()) {
     for (const auto& s : scans) handle_scan(s);  // 激光里程计要用每一帧
   } else if (!scans.empty()) {
     handle_scan(scans.back());
   }
-  const auto depths = depths_.drain();
-  if (!depths.empty()) handle_depth(depths.back(), false);
-  const auto aux = aux_depths_.drain();
-  if (!aux.empty()) handle_depth(aux.back(), true);
+  const auto depths = inputs_->depths.drain();
+  if (!depths.empty()) handle_depth(depths.back(), false, now);
+  const auto aux = inputs_->aux_depths.drain();
+  if (!aux.empty()) handle_depth(aux.back(), true, now);
   if (filter_.initialized() && now > filter_.stamp()) filter_.predict_to(now);
 
   if (filter_.initialized()) {
@@ -271,22 +315,25 @@ void Robot::step(double now) {
     follow_map_jumps();
   }
   const Pose2 pose = navigation_->map_from_odom() * filter_.pose();
-  const std::string waiting = health(now);
+  std::string waiting = health(now);
   Twist2 command;
   double ttc = -1;
-  if (waiting.empty() && have_scan_) {
+  if (!stop_requested_ && waiting.empty() && have_scan_) {
     // 导航模块给的速度一律再过框架自己的安全层, 用哪种导航模块都一样
     const auto safe = safety::limit_velocity(safety_, navigation_->update(now), obstacles_in_base());
     command = safe.command;
     ttc = safe.time_to_collision;
+    if (safe.invalid_command) waiting = "导航速度无效";
   }
-  devices_.chassis->command(command);
-  publish(now, pose, command, waiting, ttc,
-          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+  if (!stop_requested_) devices_.chassis->command(command);
+  auto snapshot = make_snapshot(now, pose, command, waiting, ttc);
+  std::lock_guard<std::mutex> lock(snapshot_mutex_);
+  snapshot->step_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+  snapshot_ = std::move(snapshot);
 }
 
-void Robot::publish(double now, const Pose2& pose, const Twist2& command, const std::string& waiting, double ttc,
-                    double step_ms) {
+std::shared_ptr<Snapshot> Robot::make_snapshot(double now, const Pose2& pose, const Twist2& command,
+                                               const std::string& waiting, double ttc) {
   auto s = std::make_shared<Snapshot>();
   s->stamp = now;
   s->pose = pose;
@@ -299,7 +346,12 @@ void Robot::publish(double now, const Pose2& pose, const Twist2& command, const 
   if (devices_.lidar) s->devices.emplace_back("lidar", devices_.lidar->status());
   if (devices_.depth) s->devices.emplace_back("depth", devices_.depth->status());
   if (devices_.imu) s->devices.emplace_back("imu", devices_.imu->status());
-  if (devices_.chassis) s->devices.emplace_back("chassis", devices_.chassis->status());
+  const auto chassis = devices_.chassis->status();
+  s->devices.emplace_back("chassis", chassis);
+  if (chassis.health == hal::Health::Failed) {
+    s->waiting = "底盘故障: " + chassis.detail;
+    s->command = {};
+  }
   nav::View view = navigation_->view();
   s->costmap = std::move(view.costmap);
   s->path = std::move(view.path);
@@ -313,9 +365,7 @@ void Robot::publish(double now, const Pose2& pose, const Twist2& command, const 
   s->localization = navigation_->localization();
   s->ground = last_depth_stats_.ground;
   s->time_to_collision = ttc;
-  s->step_ms = step_ms;
-  std::lock_guard<std::mutex> lock(snapshot_mutex_);
-  snapshot_ = std::move(s);
+  return s;
 }
 
 std::shared_ptr<const Snapshot> Robot::snapshot() const {

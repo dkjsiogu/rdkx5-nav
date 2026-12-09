@@ -37,6 +37,7 @@ struct RobotConfig {
   double depth_time_offset = 0;    ///< 深度图时间戳修正 s
   double lidar_timeout = 0.5;      ///< 超过这么久没数据就停车
   double depth_timeout = 0.5;
+  double depth_min_valid_fraction = 0.05;  ///< 主深度帧有效采样比例下限
   double odometry_timeout = 0.3;
 };
 RobotConfig load_robot_config(const Config& config);
@@ -74,6 +75,7 @@ class Robot {
   ~Robot();
 
   /// 启动设备。任何一个起不来返回 false (原因在日志和设备状态里)
+  /// start、step、stop 由控制线程调用。
   bool start();
   void stop();
   void step(double now);
@@ -97,15 +99,16 @@ class Robot {
     std::string text;
   };
   void post(Command command);
+  void step_once(double now);
   void run_commands(double now);
   void feed_odometry(std::vector<ImuSample> imu, std::vector<WheelOdometry> wheel);
   void handle_scan(const LaserScan& scan);
-  void handle_depth(const DepthImage& depth, bool auxiliary);
+  void handle_depth(const DepthImage& depth, bool auxiliary, double now);
   std::string health(double now) const;
   void send_obstacles(double now);
   std::vector<Eigen::Vector2f> obstacles_in_base() const;
-  void publish(double now, const Pose2& pose, const Twist2& command, const std::string& waiting, double ttc,
-               double step_ms);
+  std::shared_ptr<Snapshot> make_snapshot(double now, const Pose2& pose, const Twist2& command,
+                                          const std::string& waiting, double ttc);
 
   RobotConfig config_;
   hal::Devices devices_;
@@ -117,10 +120,14 @@ class Robot {
   scan::ScanOdometry scan_odometry_;
   std::unique_ptr<perception::Detector> detector_;
 
-  BoundedQueue<LaserScan> scans_{4};
-  BoundedQueue<DepthImage> depths_{2}, aux_depths_{2};
-  BoundedQueue<ImuSample> imu_{1000};
-  BoundedQueue<WheelOdometry> wheel_{500};
+  struct Inputs {
+    BoundedQueue<LaserScan> scans{4};
+    BoundedQueue<DepthImage> depths{2}, aux_depths{2};
+    BoundedQueue<ImuSample> imu{1000};
+    BoundedQueue<WheelOdometry> wheel{500};
+  };
+  std::shared_ptr<Inputs> inputs_;
+  bool stepping_ = false, stop_requested_ = false;
   IInputObserver* observer_ = nullptr;
 
   mutable std::mutex command_mutex_;
@@ -129,7 +136,8 @@ class Robot {
   scan::ScanPoints last_scan_;
   Pose2 last_scan_odom_;
   bool have_scan_ = false, initial_pose_pending_ = false;
-  double last_lidar_ = -1e9, last_depth_ = -1e9, last_imu_ = -1e9, last_wheel_ = -1e9;
+  double last_lidar_ = -1e9, last_imu_ = -1e9, last_wheel_ = -1e9;
+  double last_depth_received_ = -1e9, last_valid_depth_ = -1e9;
   double gyro_heading_ = 0, gyro_stamp_ = -1, scan_heading_ = 0;
   double last_obstacles_ = -1e9;
   perception::FrameStats last_depth_stats_;

@@ -26,6 +26,7 @@ SafetyConfig load_safety_config(const Section& section);
 struct SafetyResult {
   Twist2 command;
   double time_to_collision = -1;  ///< < 0 = 视野内不会碰
+  bool invalid_command = false;
 };
 
 SafetyResult limit_velocity(const SafetyConfig& config, const Twist2& wanted,

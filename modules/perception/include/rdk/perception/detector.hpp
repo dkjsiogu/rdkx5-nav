@@ -62,7 +62,7 @@ class Detector {
   explicit Detector(const DetectorConfig& config) : config_(config) {}
 
   const DetectorConfig& config() const { return config_; }
-  FrameStats process(const FrameInput& input);
+  FrameStats process(const FrameInput& input, double min_valid_fraction = 0);
 
   /// 当前确认占用的格子
   std::vector<CellPoint> occupied() const;

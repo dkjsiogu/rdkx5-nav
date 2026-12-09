@@ -139,11 +139,9 @@ int run_robot(int argc, char** argv) {
       if (next_tick < Clock::now()) next_tick = Clock::now();  // 跟不上就丢拍, 不连发
       std::this_thread::sleep_until(next_tick);
     }
+    robot.stop();
     RDK_INFO("robot", "退出, 停车");
     dashboard.stop();
-    robot.cancel_goal();
-    robot.step(rdk::hal::steady_now());
-    robot.stop();
     return 0;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "错误: %s\n", e.what());

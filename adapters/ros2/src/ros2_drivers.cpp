@@ -28,6 +28,7 @@
 #include <sensor_msgs/msg/laser_scan.hpp>
 
 #include "bridge.hpp"
+#include "rdk/common/callback_gate.hpp"
 #include "rdk/common/log.hpp"
 #include "rdk/hal/registry.hpp"
 
@@ -59,6 +60,26 @@ class Topic {
     problem_ = why;
     problem_time_ = hal::steady_now();
   }
+  std::shared_ptr<CallbackGate> begin_callbacks() {
+    callbacks_ = std::make_shared<CallbackGate>();
+    last_ = -1e9;
+    return callbacks_;
+  }
+  template <typename Message, typename Callback>
+  auto guarded(Callback callback) const {
+    return [gate = callbacks_, callback = std::move(callback)](typename Message::ConstSharedPtr message) {
+      gate->run([&] { callback(std::move(message)); });
+    };
+  }
+  template <typename Cleanup>
+  void end_callbacks(Cleanup cleanup) {
+    const auto gate = callbacks_;
+    if (!gate) return;
+    gate->close([this, cleanup = std::move(cleanup)] {
+      cleanup();
+      started_ = false;
+    });
+  }
   std::shared_ptr<Bridge> bridge_;
   std::string topic_;
   std::atomic<bool> started_{false};
@@ -77,6 +98,7 @@ class Topic {
     return topic_ + " 的类型是 " + publishers.front().topic_type() + ", 要 " + type_;
   }
   const char* type_;
+  std::shared_ptr<CallbackGate> callbacks_;
   std::atomic<double> last_{-1e9}, skew_{0};
   mutable std::mutex mutex_;
   std::string problem_;
@@ -90,8 +112,10 @@ class Lidar : public hal::ILidar, private Topic {
   std::string description() const override { return "ROS2 话题 " + topic_; }
   hal::Status status() const override { return state(); }
   bool start(hal::Sink<LaserScan> sink) override {
-    sub_ = bridge_->node->create_subscription<sensor_msgs::msg::LaserScan>(
-        topic_, rclcpp::SensorDataQoS(), [this, sink](sensor_msgs::msg::LaserScan::ConstSharedPtr m) {
+    begin_callbacks();
+    using Msg = sensor_msgs::msg::LaserScan;
+    sub_ = bridge_->node->create_subscription<Msg>(
+        topic_, rclcpp::SensorDataQoS(), guarded<Msg>([this, sink = std::move(sink)](Msg::ConstSharedPtr m) {
           LaserScan s;
           s.stamp = accept(m->header.stamp) + 0.5 * m->scan_time;
           s.angle_min = m->angle_min;
@@ -103,13 +127,12 @@ class Lidar : public hal::ILidar, private Topic {
             if (!std::isfinite(r)) r = r > 0 ? static_cast<float>(s.range_max * 2) : 0.f;  // inf = 超量程
           }
           sink(std::move(s));
-        });
+        }));
     started_ = true;
     return true;
   }
   void stop() override {
-    sub_.reset();
-    started_ = false;
+    end_callbacks([this] { sub_.reset(); });
   }
 
  private:
@@ -124,10 +147,15 @@ class Depth : public hal::IDepthCamera, private Topic {
   std::string description() const override { return "ROS2 话题 " + topic_; }
   hal::Status status() const override { return state(); }
   bool start(hal::Sink<DepthImage> sink) override {
-    info_sub_ = bridge_->node->create_subscription<sensor_msgs::msg::CameraInfo>(
-        info_topic_, rclcpp::SensorDataQoS(), [this](sensor_msgs::msg::CameraInfo::ConstSharedPtr m) { info_ = m; });
-    sub_ = bridge_->node->create_subscription<sensor_msgs::msg::Image>(
-        topic_, rclcpp::SensorDataQoS().keep_last(1), [this, sink](sensor_msgs::msg::Image::ConstSharedPtr m) {
+    begin_callbacks();
+    using Info = sensor_msgs::msg::CameraInfo;
+    using Msg = sensor_msgs::msg::Image;
+    info_sub_ = bridge_->node->create_subscription<Info>(
+        info_topic_, rclcpp::SensorDataQoS(),
+        guarded<Info>([this](Info::ConstSharedPtr m) { info_ = m; }));
+    sub_ = bridge_->node->create_subscription<Msg>(
+        topic_, rclcpp::SensorDataQoS().keep_last(1),
+        guarded<Msg>([this, sink = std::move(sink)](Msg::ConstSharedPtr m) {
           namespace enc = sensor_msgs::image_encodings;
           const bool mm = m->encoding == enc::TYPE_16UC1 || m->encoding == enc::MONO16;
           const bool metres = m->encoding == enc::TYPE_32FC1;
@@ -161,14 +189,16 @@ class Depth : public hal::IDepthCamera, private Topic {
             }
           }
           sink(std::move(d));
-        });
+        }));
     started_ = true;
     return true;
   }
   void stop() override {
-    sub_.reset();
-    info_sub_.reset();
-    started_ = false;
+    end_callbacks([this] {
+      sub_.reset();
+      info_sub_.reset();
+      info_.reset();
+    });
   }
 
  private:
@@ -185,20 +215,23 @@ class Imu : public hal::IImu, private Topic {
   std::string description() const override { return "ROS2 话题 " + topic_; }
   hal::Status status() const override { return state(); }
   bool start(hal::Sink<ImuSample> sink) override {
-    sub_ = bridge_->node->create_subscription<sensor_msgs::msg::Imu>(
-        topic_, rclcpp::SensorDataQoS().keep_last(50), [this, sink](sensor_msgs::msg::Imu::ConstSharedPtr m) {
+    begin_callbacks();
+    using Msg = sensor_msgs::msg::Imu;
+    sub_ = bridge_->node->create_subscription<Msg>(
+        topic_, rclcpp::SensorDataQoS().keep_last(50),
+        guarded<Msg>([this, sink = std::move(sink)](Msg::ConstSharedPtr m) {
           ImuSample s;
-          s.stamp = accept(m->header.stamp);
           s.gyro = {m->angular_velocity.x, m->angular_velocity.y, m->angular_velocity.z};
           s.accel = {m->linear_acceleration.x, m->linear_acceleration.y, m->linear_acceleration.z};
+          if (!s.gyro.allFinite() || !s.accel.allFinite()) return;
+          s.stamp = accept(m->header.stamp);
           sink(std::move(s));
-        });
+        }));
     started_ = true;
     return true;
   }
   void stop() override {
-    sub_.reset();
-    started_ = false;
+    end_callbacks([this] { sub_.reset(); });
   }
 
  private:
@@ -224,13 +257,19 @@ class Chassis : public hal::IChassis, private Topic {
   }
   bool has_odometry() const override { return has_; }
   bool start(hal::Sink<WheelOdometry> sink) override {
-    if (has_) {
-      sub_ = bridge_->node->create_subscription<nav_msgs::msg::Odometry>(
-          topic_, rclcpp::SensorDataQoS().keep_last(20), [this, sink](nav_msgs::msg::Odometry::ConstSharedPtr m) {
-            sink({accept(m->header.stamp), {m->twist.twist.linear.x, m->twist.twist.angular.z}});
-          });
-    }
-    started_ = true;
+    begin_callbacks()->run([&] {
+      if (has_) {
+        using Msg = nav_msgs::msg::Odometry;
+        sub_ = bridge_->node->create_subscription<Msg>(
+            topic_, rclcpp::SensorDataQoS().keep_last(20),
+            guarded<Msg>([this, sink = std::move(sink)](Msg::ConstSharedPtr m) {
+              const Twist2 twist{m->twist.twist.linear.x, m->twist.twist.angular.z};
+              if (!twist.finite()) return;
+              sink({accept(m->header.stamp), twist});
+            }));
+      }
+      started_ = true;
+    });
     return true;
   }
   void command(const Twist2& t) override {
@@ -241,9 +280,11 @@ class Chassis : public hal::IChassis, private Topic {
     pub_->publish(m);
   }
   void stop() override {
-    if (started_ && commanded_) command({});  // 只听不发的时候别往公用的指令话题里插话
-    sub_.reset();
-    started_ = false;
+    end_callbacks([this] {
+      if (started_ && commanded_) command({});  // 只听不发的时候别往公用的指令话题里插话
+      sub_.reset();
+      commanded_ = false;
+    });
   }
 
  private:

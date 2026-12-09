@@ -10,6 +10,7 @@
 // 里程计比例误差和噪声; 陀螺零偏。不模拟: 打滑、阳光和黑色/镜面上的深度失效、时间戳偏差、雷达打玻璃。
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -19,6 +20,7 @@
 
 #include <Eigen/Core>
 
+#include "rdk/common/callback_gate.hpp"
 #include "rdk/common/config.hpp"
 #include "rdk/hal/registry.hpp"
 
@@ -57,17 +59,29 @@ class World : public std::enable_shared_from_this<World> {
   void command(const Twist2& velocity);
   /// 故障注入: 让深度相机不再出图
   void fail_depth() { depth_failed_ = true; }
+  void blank_depth() { depth_blank_ = true; }
 
   void set_lidar_sink(hal::Sink<LaserScan> sink);
   void set_depth_sink(hal::Sink<DepthImage> sink);
   void set_imu_sink(hal::Sink<ImuSample> sink);
   void set_wheel_sink(hal::Sink<WheelOdometry> sink);
+  void stop_chassis(std::function<void()> on_stopped);
   bool has_odometry() const { return has_odometry_; }
 
   /// 每个进程一个实时世界 (配置驱动注册表用)
   static std::shared_ptr<World> shared(const Config& config);
 
  private:
+  template <typename T>
+  struct Delivery {
+    explicit Delivery(hal::Sink<T> callback) : sink(std::move(callback)) {}
+    void send(T&& sample) { gate.run([&] { sink(std::move(sample)); }); }
+    CallbackGate gate;
+    hal::Sink<T> sink;
+  };
+  template <typename T>
+  void replace_sink(std::shared_ptr<Delivery<T>>& slot, hal::Sink<T> sink);
+
   void integrate(double dt);
   LaserScan render_scan();
   DepthImage render_depth();
@@ -96,12 +110,12 @@ class World : public std::enable_shared_from_this<World> {
   std::string touching_;
   std::mt19937 rng_;
   std::normal_distribution<double> normal_{0.0, 1.0};
-  std::atomic<bool> depth_failed_{false};
+  std::atomic<bool> depth_failed_{false}, depth_blank_{false};
 
-  hal::Sink<LaserScan> lidar_sink_;
-  hal::Sink<DepthImage> depth_sink_;
-  hal::Sink<ImuSample> imu_sink_;
-  hal::Sink<WheelOdometry> wheel_sink_;
+  std::shared_ptr<Delivery<LaserScan>> lidar_sink_;
+  std::shared_ptr<Delivery<DepthImage>> depth_sink_;
+  std::shared_ptr<Delivery<ImuSample>> imu_sink_;
+  std::shared_ptr<Delivery<WheelOdometry>> wheel_sink_;
 
   std::thread thread_;
   std::atomic<bool> running_{false};

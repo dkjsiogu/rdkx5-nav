@@ -13,12 +13,13 @@ class SimDevice {
   hal::Status state() const { return {started_ ? hal::Health::Ok : hal::Health::Stopped, ""}; }
   std::shared_ptr<World> world_;
   bool realtime_;
-  bool started_ = false;
+  std::atomic<bool> started_{false};
 };
 
 class Lidar : public hal::ILidar, private SimDevice {
  public:
   Lidar(std::shared_ptr<World> w, bool realtime) : SimDevice(std::move(w), realtime) {}
+  ~Lidar() override { stop(); }
   std::string description() const override { return "仿真雷达"; }
   hal::Status status() const override { return state(); }
   bool start(hal::Sink<LaserScan> sink) override {
@@ -27,6 +28,7 @@ class Lidar : public hal::ILidar, private SimDevice {
     return true;
   }
   void stop() override {
+    if (!started_) return;
     world_->set_lidar_sink(nullptr);
     started_ = false;
   }
@@ -35,6 +37,7 @@ class Lidar : public hal::ILidar, private SimDevice {
 class Depth : public hal::IDepthCamera, private SimDevice {
  public:
   Depth(std::shared_ptr<World> w, bool realtime) : SimDevice(std::move(w), realtime) {}
+  ~Depth() override { stop(); }
   std::string description() const override { return "仿真深度相机"; }
   hal::Status status() const override { return state(); }
   bool start(hal::Sink<DepthImage> sink) override {
@@ -43,6 +46,7 @@ class Depth : public hal::IDepthCamera, private SimDevice {
     return true;
   }
   void stop() override {
+    if (!started_) return;
     world_->set_depth_sink(nullptr);
     started_ = false;
   }
@@ -51,6 +55,7 @@ class Depth : public hal::IDepthCamera, private SimDevice {
 class Imu : public hal::IImu, private SimDevice {
  public:
   Imu(std::shared_ptr<World> w, bool realtime) : SimDevice(std::move(w), realtime) {}
+  ~Imu() override { stop(); }
   std::string description() const override { return "仿真 IMU"; }
   hal::Status status() const override { return state(); }
   bool start(hal::Sink<ImuSample> sink) override {
@@ -59,6 +64,7 @@ class Imu : public hal::IImu, private SimDevice {
     return true;
   }
   void stop() override {
+    if (!started_) return;
     world_->set_imu_sink(nullptr);
     started_ = false;
   }
@@ -67,19 +73,19 @@ class Imu : public hal::IImu, private SimDevice {
 class Chassis : public hal::IChassis, private SimDevice {
  public:
   Chassis(std::shared_ptr<World> w, bool realtime) : SimDevice(std::move(w), realtime) {}
+  ~Chassis() override { stop(); }
   std::string description() const override { return "仿真差速底盘"; }
   hal::Status status() const override { return state(); }
   bool start(hal::Sink<WheelOdometry> sink) override {
-    world_->set_wheel_sink(std::move(sink));
     begin();
+    world_->set_wheel_sink(std::move(sink));
     return true;
   }
   bool has_odometry() const override { return world_->has_odometry(); }
   void command(const Twist2& velocity) override { world_->command(velocity); }
   void stop() override {
-    world_->command({});
-    world_->set_wheel_sink(nullptr);
-    started_ = false;
+    if (!started_) return;
+    world_->stop_chassis([this] { started_ = false; });
   }
 };
 

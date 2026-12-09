@@ -149,8 +149,10 @@ class Nav2Navigation : public nav::INavigation {
     cmd_sub_ = node->create_subscription<geometry_msgs::msg::Twist>(
         "/rdk/nav/cmd_vel", 10, [st](geometry_msgs::msg::Twist::ConstSharedPtr m) {
           std::lock_guard<std::mutex> lock(st->mutex);
-          st->command = {m->linear.x, m->angular.z};
-          st->command_time = hal::steady_now();
+          const Twist2 command{m->linear.x, m->angular.z};
+          const bool valid = command.finite();
+          st->command = valid ? command : Twist2{};
+          st->command_time = valid ? hal::steady_now() : -1e9;
         });
     const auto latched = rclcpp::QoS(1).reliable().transient_local();
     map_sub_ = node->create_subscription<nav_msgs::msg::OccupancyGrid>(
